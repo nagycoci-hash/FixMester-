@@ -2,27 +2,49 @@ name: Build APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone and Setup Environment
-        run: |
-          git clone https://github.com/${{ github.repository }}.git .
-          git checkout ${{ github.sha }}
-          git clone https://github.com/flutter/flutter.git -b stable --depth 1 _flutter
-          echo "$PWD/_flutter/bin" >> $GITHUB_PATH
+      - name: Kód letöltése
+        uses: actions/checkout@v4
 
-      - name: Build APK
+      - name: Java beállítása
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Flutter beállítása
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.27.x'
+          cache: true
+
+      - name: Android projekt létrehozása
         run: |
-          flutter doctor
+          cp pubspec.yaml /tmp/pubspec.yaml
+          flutter create --org hu.fixmester --project-name fixmester --platforms=android .
+          cp /tmp/pubspec.yaml pubspec.yaml
+          mkdir -p lib
+          cp main.dart lib/main.dart
+
+      - name: Internet engedély hozzáadása
+        run: |
+          sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|&\n    <uses-permission android:name="android.permission.INTERNET"/>|' android/app/src/main/AndroidManifest.xml
+          grep -n "INTERNET" android/app/src/main/AndroidManifest.xml
+
+      - name: Csomagok letöltése és APK építése
+        run: |
           flutter pub get
           flutter build apk --release
 
-      - name: Upload APK Artifact
+      - name: APK feltöltése letöltésre
         uses: actions/upload-artifact@v4
         with:
-          name: app-release
+          name: fixmester-apk
           path: build/app/outputs/flutter-apk/app-release.apk
