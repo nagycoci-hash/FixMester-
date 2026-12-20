@@ -117,6 +117,14 @@ const List<String> kDistricts = [
 
 const int kMaxWorkPhotos = 8;
 
+/// Ingyenes próbaidő (napokban) a regisztrációtól számítva, és a havi díj.
+/// Amíg kEnforcePayment hamis, minden profil látható marad a próbaidő után is.
+/// Igazra csak akkor állítsd, ha a fizetés már működik, és az ÁSZF "Díjak"
+/// része is frissítve van.
+const int kTrialDays = 30;
+const int kMonthlyFeeHuf = 3000;
+const bool kEnforcePayment = false;
+
 /// Csak fejlesztéshez: true-ra állítva DEBUG módban megjelenik az admin felület.
 /// Éles (release) buildben sosem aktív. Valódi adminhoz szerveres bejelentkezés kell.
 const bool kDevAdmin = false;
@@ -211,6 +219,12 @@ class Expert {
   final int ratingSum;
   final int ratingCount;
 
+  /// A regisztráció ideje, és az utolsó fizetett időszak vége. A fizetett
+  /// időszakot csak a szerver állíthatja be (a biztonsági szabályok ezt
+  /// tiltják az appnak).
+  final DateTime? createdAt;
+  final DateTime? paidUntil;
+
   Expert({
     required this.id,
     required this.name,
@@ -227,7 +241,32 @@ class Expert {
     this.callClicks = 0,
     this.ratingSum = 0,
     this.ratingCount = 0,
+    this.createdAt,
+    this.paidUntil,
   });
+
+  /// A próbaidő vége, vagy null, ha nem ismerjük a regisztráció idejét.
+  DateTime? get trialEnds => createdAt?.add(const Duration(days: kTrialDays));
+
+  /// Eddig látható a profil: a próbaidő vagy a fizetett időszak vége, amelyik
+  /// később van.
+  DateTime? get visibleUntil {
+    final trial = trialEnds;
+    final paid = paidUntil;
+    if (trial == null) return paid;
+    if (paid != null && paid.isAfter(trial)) return paid;
+    return trial;
+  }
+
+  bool isPaidAt(DateTime now) => paidUntil != null && paidUntil!.isAfter(now);
+
+  /// Megjelenik-e a profil a listában. Amíg a fizetés nincs bekapcsolva,
+  /// mindig igen.
+  bool isVisibleAt(DateTime now) {
+    if (!kEnforcePayment) return true;
+    final until = visibleUntil;
+    return until == null || now.isBefore(until);
+  }
 
   /// Az értékelések száma.
   int get reviewCount => reviews.isNotEmpty ? reviews.length : ratingCount;
@@ -283,7 +322,14 @@ class RegistrationResult {
   /// Csak a helyi demó verzióban van törlési kód, Firebase-nél null
   /// (ott a belépett szakember a jelszavával töröl).
   final String? deleteCode;
-  const RegistrationResult(this.expert, this.deleteCode);
+
+  /// Igaz, ha a megerősítő e-mailt sikerült elküldeni (csak Firebase-nél).
+  final bool verificationEmailSent;
+  const RegistrationResult(
+    this.expert,
+    this.deleteCode, {
+    this.verificationEmailSent = false,
+  });
 }
 
 /// Felhasználónak is megmutatható hiba az adatrétegből.
@@ -536,6 +582,8 @@ class LocalExpertRepository implements ExpertRepository {
 /// semmit. A hozzáférést a firestore.rules és a storage.rules védi.
 class FirebaseExpertRepository implements ExpertRepository {
   FirebaseExpertRepository() {
+    // A Firebase által küldött levelek (megerősítés, új jelszó) magyarul.
+    unawaited(_auth.setLanguageCode('hu').catchError((_) {}));
     _auth.authStateChanges().listen(_onAuthChanged);
     _onAuthChanged(_auth.currentUser);
   }
@@ -634,6 +682,11 @@ class FirebaseExpertRepository implements ExpertRepository {
     int number(String key) => (m[key] as num?)?.toInt() ?? 0;
     List<String> texts(String key) =>
         ((m[key] as List?) ?? const []).map((e) => e.toString()).toList();
+    DateTime? date(String key) {
+      final v = m[key];
+      return v is Timestamp ? v.toDate() : null;
+    }
+
     return Expert(
       id: id,
       name: (m['name'] as String?) ?? '',
@@ -650,6 +703,8 @@ class FirebaseExpertRepository implements ExpertRepository {
       callClicks: number('callClicks'),
       ratingSum: number('ratingSum'),
       ratingCount: number('ratingCount'),
+      createdAt: date('createdAt'),
+      paidUntil: date('paidUntil'),
     );
   }
 
@@ -744,6 +799,14 @@ class FirebaseExpertRepository implements ExpertRepository {
       });
       await batch.commit();
 
+      // Megerősítő e-mail. Ha nem sikerül elküldeni, a regisztráció akkor is
+      // érvényes marad.
+      var verificationSent = false;
+      try {
+        await user.sendEmailVerification();
+        verificationSent = true;
+      } catch (_) {}
+
       final expert = Expert(
         id: uid,
         name: d.name,
@@ -756,8 +819,13 @@ class FirebaseExpertRepository implements ExpertRepository {
         badge: 'Új regisztrált',
         workPhotos: photoUrls,
         reviews: [],
+        createdAt: DateTime.now(),
       );
-      return RegistrationResult(expert, null);
+      return RegistrationResult(
+        expert,
+        null,
+        verificationEmailSent: verificationSent,
+      );
     } catch (_) {
       // Visszagörgetés: így az e-mail cím nem marad foglalt egy félkész profil
       // miatt.
@@ -906,11 +974,12 @@ class FirebaseExpertRepository implements ExpertRepository {
 // 4. SEGÉDEK
 // ---------------------------------------------------------------------------
 
-String formatToday() {
-  final n = DateTime.now();
+String formatDate(DateTime n) {
   String two(int v) => v.toString().padLeft(2, '0');
   return '${n.year}.${two(n.month)}.${two(n.day)}';
 }
+
+String formatToday() => formatDate(DateTime.now());
 
 /// Hálózati URL-t és helyi (galériából választott) fájlt is kezel.
 /// Weben a kiválasztott kép blob-link, ezért ott mindig NetworkImage kell.
@@ -1277,7 +1346,11 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
 
   List<Expert> get _filtered {
     final q = _query.trim().toLowerCase();
+    final now = DateTime.now();
+    final myId = repo.loggedInExpertId.value;
     return _experts.where((e) {
+      // A lejárt próbaidejű profil rejtett, kivéve a tulajdonosnak.
+      if (e.id != myId && !e.isVisibleAt(now)) return false;
       final matchSearch =
           q.isEmpty ||
           e.name.toLowerCase().contains(q) ||
@@ -1308,17 +1381,23 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     if (code != null) {
       await _showDeleteCode(code);
     } else {
-      await _showRegistered();
+      await _showRegistered(result.verificationEmailSent);
     }
   }
 
-  Future<void> _showRegistered() {
+  Future<void> _showRegistered(bool verificationSent) {
+    final String verifyText = verificationSent
+        ? 'Küldtünk egy megerősítő e-mailt a megadott címre. Kattints a '
+              'levélben lévő linkre (nézd meg a spam mappát is).\n\n'
+        : '';
     return showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Sikeres regisztráció!'),
-        content: const Text(
+        content: Text(
           'A profilod elmentve, és be vagy jelentkezve.\n\n'
+          '$verifyText'
+          'Az első $kTrialDays nap ingyenes.\n\n'
           'Legközelebb a jobb felső belépés gombbal tudsz belépni az e-mail '
           'címeddel és a jelszavaddal. A profilodat belépve, a jelszavad '
           'megadásával törölheted.',
@@ -1496,6 +1575,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
       ),
       body: Column(
         children: [
+          _buildMembershipBanner(),
           _buildFilters(),
           const Divider(height: 1),
           Padding(
@@ -1522,6 +1602,53 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
           ),
           Expanded(child: _buildList(filtered)),
         ],
+      ),
+    );
+  }
+
+  /// A belépett szakember látja, meddig tart az ingyenes próbaidő, illetve
+  /// az előfizetése.
+  Widget _buildMembershipBanner() {
+    final myId = repo.loggedInExpertId.value;
+    if (myId == null) return const SizedBox.shrink();
+    final mine = _experts.where((e) => e.id == myId);
+    if (mine.isEmpty) return const SizedBox.shrink();
+    final me = mine.first;
+    final now = DateTime.now();
+
+    String? text;
+    var color = Colors.orange;
+    if (me.isPaidAt(now)) {
+      text = 'Az előfizetésed érvényes eddig: ${formatDate(me.paidUntil!)}.';
+      color = Colors.green;
+    } else {
+      final trialEnd = me.trialEnds;
+      if (trialEnd != null && now.isBefore(trialEnd)) {
+        final days = trialEnd.difference(now).inDays + 1;
+        text =
+            'Az ingyenes próbaidőd ${formatDate(trialEnd)}-ig tart '
+            '(még $days nap).'
+            '${kEnforcePayment ? ' Utána havi $kMonthlyFeeHuf Ft a díj.' : ''}';
+      } else if (kEnforcePayment) {
+        text =
+            'A próbaidőd lejárt, ezért a profilod most nem látszik a '
+            'listában. A havi díj $kMonthlyFeeHuf Ft.';
+        color = Colors.red;
+      }
+    }
+    if (text == null) return const SizedBox.shrink();
+
+    return Container(
+      width: double.infinity,
+      color: color.shade50,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: color.shade800,
+        ),
       ),
     );
   }
