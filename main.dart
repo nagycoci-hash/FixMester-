@@ -7,26 +7,76 @@
 //   4. Segédek (képek, hívás, dialógusok)
 //   5. Képernyők és ablakok
 //
-// SZERVER CSATLAKOZTATÁSA KÉSŐBB:
-//   Írj egy osztályt, ami megvalósítja az ExpertRepository-t (REST, Firebase
-//   stb.), és a main() függvényben a LocalExpertRepository helyett azt add át.
-//   A képernyők nem változnak. Szerveren legyen megoldva: bejelentkezés,
-//   admin jogosultság, a törlési kód ellenőrzése, értékelés-védelem, képfeltöltés.
+// ADATRÉTEG:
+//   Az app a FirebaseExpertRepository-t használja (bejelentkezés, adatbázis,
+//   képtár), ha a kAndroidFirebaseOptions / kIosFirebaseOptions ki van töltve az
+//   adott telefontípusra. Különben a LocalExpertRepository fut (demó adatok a
+//   memóriában). A Firebase biztonsági szabályai a firestore.rules és a
+//   storage.rules fájlokban vannak, ezeket a Firebase konzolba kell másolni.
 //
-// Szükséges csomagok (pubspec.yaml): url_launcher, image_picker
+// Szükséges csomagok (pubspec.yaml): url_launcher, image_picker, firebase_core,
+// firebase_auth, cloud_firestore, firebase_storage
 
 import 'dart:async';
 import 'dart:io' show File;
 import 'dart:math' show Random;
 
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart'
+    show
+        TargetPlatform,
+        ValueListenable,
+        defaultTargetPlatform,
+        kDebugMode,
+        kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-void main() {
-  runApp(FixMesterApp(repository: LocalExpertRepository()));
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    runApp(FixMesterApp(repository: await createRepository()));
+  } catch (e) {
+    if (kDebugMode) debugPrint('Indítási hiba: $e');
+    runApp(const StartupErrorApp());
+  }
+}
+
+/// Firebase-t használ, ha az adott telefontípusra ki van töltve a beállítás,
+/// különben a helyi demó adatokat.
+Future<ExpertRepository> createRepository() async {
+  final options = currentFirebaseOptions;
+  if (options == null) return LocalExpertRepository();
+  await Firebase.initializeApp(options: options);
+  return FirebaseExpertRepository();
+}
+
+class StartupErrorApp extends StatelessWidget {
+  const StartupErrorApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Az app nem tudott elindulni. Ellenőrizd az '
+              'internetkapcsolatot, és indítsd újra!',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -93,6 +143,36 @@ bool get legalPlaceholdersLeft => [
   kProcessors,
 ].any((s) => s.startsWith('['));
 
+/// FIREBASE BEÁLLÍTÁSOK
+/// Az Android értékek a google-services.json fájlból valók. Ezek nem jelszavak,
+/// minden kész appban benne vannak. A valódi védelmet a Firebase biztonsági
+/// szabályai adják (firestore.rules, storage.rules).
+const FirebaseOptions kAndroidFirebaseOptions = FirebaseOptions(
+  apiKey: 'AIzaSyAw2NbL0whd8Oyw10EUeTWp_5txvH1WhVQ',
+  appId: '1:13786235062:android:b4f9aff611da89dd4be617',
+  messagingSenderId: '13786235062',
+  projectId: 'fixmester-d5007',
+  storageBucket: 'fixmester-d5007.firebasestorage.app',
+);
+
+/// iPhone: töltsd ki a GoogleService-Info.plist alapján (apiKey = API_KEY,
+/// appId = GOOGLE_APP_ID, messagingSenderId = GCM_SENDER_ID, projectId =
+/// PROJECT_ID, storageBucket = STORAGE_BUCKET, iosBundleId = BUNDLE_ID).
+/// Amíg null, iPhone-on a demó adatok futnak.
+const FirebaseOptions? kIosFirebaseOptions = null;
+
+FirebaseOptions? get currentFirebaseOptions {
+  if (kIsWeb) return null;
+  switch (defaultTargetPlatform) {
+    case TargetPlatform.android:
+      return kAndroidFirebaseOptions;
+    case TargetPlatform.iOS:
+      return kIosFirebaseOptions;
+    default:
+      return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 2. MODELLEK
 // ---------------------------------------------------------------------------
@@ -126,6 +206,11 @@ class Expert {
   int profileViews;
   int callClicks;
 
+  /// Összesített értékelés. A Firebase-ben az adatlap tárolja, így a lista nem
+  /// tölti be egyenként az összes értékelést.
+  final int ratingSum;
+  final int ratingCount;
+
   Expert({
     required this.id,
     required this.name,
@@ -140,13 +225,21 @@ class Expert {
     required this.reviews,
     this.profileViews = 0,
     this.callClicks = 0,
+    this.ratingSum = 0,
+    this.ratingCount = 0,
   });
+
+  /// Az értékelések száma.
+  int get reviewCount => reviews.isNotEmpty ? reviews.length : ratingCount;
 
   /// Az értékelések átlaga, vagy null, ha még nincs értékelés.
   double? get rating {
-    if (reviews.isEmpty) return null;
-    final sum = reviews.fold<int>(0, (s, r) => s + r.rating);
-    return sum / reviews.length;
+    if (reviews.isNotEmpty) {
+      final sum = reviews.fold<int>(0, (s, r) => s + r.rating);
+      return sum / reviews.length;
+    }
+    if (ratingCount > 0) return ratingSum / ratingCount;
+    return null;
   }
 
   String get ratingText => rating == null ? 'Új' : rating!.toStringAsFixed(1);
@@ -167,6 +260,9 @@ class NewExpertData {
   /// Szerverrel a regisztráció időpontjával együtt kell eltárolni.
   final String acceptedLegalVersion;
 
+  /// A belépéshez választott jelszó (csak Firebase-nél).
+  final String? password;
+
   const NewExpertData({
     required this.name,
     required this.prof,
@@ -177,12 +273,16 @@ class NewExpertData {
     required this.avatarPath,
     required this.workPhotoPaths,
     required this.acceptedLegalVersion,
+    this.password,
   });
 }
 
 class RegistrationResult {
   final Expert expert;
-  final String deleteCode;
+
+  /// Csak a helyi demó verzióban van törlési kód, Firebase-nél null
+  /// (ott a belépett szakember a jelszavával töröl).
+  final String? deleteCode;
   const RegistrationResult(this.expert, this.deleteCode);
 }
 
@@ -207,9 +307,23 @@ abstract class ExpertRepository {
   /// Admin jogosultság. Szerverrel: a bejelentkezett felhasználó szerepköre.
   bool get isAdmin;
 
+  /// Igaz, ha a szakemberek e-mail címmel és jelszóval lépnek be (Firebase).
+  /// Hamis esetén a profil törléséhez a regisztrációkor kapott kód kell.
+  bool get supportsLogin;
+
+  /// A bejelentkezett szakember azonosítója, vagy null.
+  ValueListenable<String?> get loggedInExpertId;
+
+  /// Kezelheti-e (törölheti-e) a mostani felhasználó ezt a profilt.
+  bool canManage(String expertId);
+
   Future<List<Expert>> fetchExperts();
+  Future<List<Review>> fetchReviews(String expertId);
   Future<RegistrationResult> register(NewExpertData data);
-  Future<void> deleteExpert(String id, {String? deleteCode});
+  Future<void> signIn(String email, String password);
+  Future<void> signOut();
+  Future<void> sendPasswordReset(String email);
+  Future<void> deleteExpert(String id, {String? deleteCode, String? password});
   Future<Expert> addReview(String expertId, Review review);
   Future<void> trackProfileView(String expertId);
   Future<void> trackCall(String expertId);
@@ -305,9 +419,37 @@ class LocalExpertRepository implements ExpertRepository {
   bool get isAdmin => kDevAdmin && kDebugMode;
 
   @override
+  bool get supportsLogin => false;
+
+  @override
+  final ValueNotifier<String?> loggedInExpertId = ValueNotifier<String?>(null);
+
+  @override
+  bool canManage(String expertId) => true;
+
+  @override
   Future<List<Expert>> fetchExperts() async {
     await _latency();
     return List<Expert>.of(_experts);
+  }
+
+  @override
+  Future<List<Review>> fetchReviews(String expertId) async {
+    await _latency();
+    return List<Review>.of(_find(expertId).reviews);
+  }
+
+  @override
+  Future<void> signIn(String email, String password) async {
+    throw const RepositoryException('A belépés csak az éles verzióban van.');
+  }
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> sendPasswordReset(String email) async {
+    throw const RepositoryException('A belépés csak az éles verzióban van.');
   }
 
   @override
@@ -334,7 +476,11 @@ class LocalExpertRepository implements ExpertRepository {
   }
 
   @override
-  Future<void> deleteExpert(String id, {String? deleteCode}) async {
+  Future<void> deleteExpert(
+    String id, {
+    String? deleteCode,
+    String? password,
+  }) async {
     await _latency();
     final expert = _find(id);
     final ok =
@@ -374,6 +520,386 @@ class LocalExpertRepository implements ExpertRepository {
   Future<void> trackCall(String expertId) async {
     _find(expertId).callClicks++;
   }
+}
+
+/// Éles adatréteg: Firebase Authentication + Cloud Firestore + Cloud Storage.
+///
+/// Az adatbázis felépítése:
+///   experts/{uid}                nyilvános profil (az azonosító a szakember uid-ja)
+///   experts/{uid}/reviews/{uid}  értékelések (az azonosító az értékelő uid-ja,
+///                                így egy felhasználó csak egyszer értékelhet)
+///   expertsPrivate/{uid}         nem nyilvános adatok (e-mail, elfogadott ÁSZF)
+///   Storage: experts/{uid}/...   a szakember képei
+///
+/// A szakemberek e-mail címmel és jelszóval lépnek be. Az ügyfelek névtelen
+/// (anonymous) belépést kapnak, ez csak az értékeléshez kell, és nem kérdez
+/// semmit. A hozzáférést a firestore.rules és a storage.rules védi.
+class FirebaseExpertRepository implements ExpertRepository {
+  FirebaseExpertRepository() {
+    _auth.authStateChanges().listen(_onAuthChanged);
+    _onAuthChanged(_auth.currentUser);
+  }
+
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseStorage _storage = FirebaseStorage.instance;
+
+  @override
+  final ValueNotifier<String?> loggedInExpertId = ValueNotifier<String?>(null);
+
+  void _onAuthChanged(User? user) {
+    loggedInExpertId.value = (user == null || user.isAnonymous)
+        ? null
+        : user.uid;
+  }
+
+  @override
+  bool get isAdmin => false;
+
+  @override
+  bool get supportsLogin => true;
+
+  @override
+  bool canManage(String expertId) => loggedInExpertId.value == expertId;
+
+  DocumentReference<Map<String, dynamic>> _expertRef(String id) =>
+      _db.collection('experts').doc(id);
+
+  /// Hibák lefordítása magyar, a felhasználónak megmutatható üzenetre.
+  Future<T> _guard<T>(Future<T> Function() action) async {
+    try {
+      return await action();
+    } on RepositoryException {
+      rethrow;
+    } on FirebaseAuthException catch (e) {
+      throw RepositoryException(_authMessage(e));
+    } on FirebaseException catch (e) {
+      throw RepositoryException(_firebaseMessage(e));
+    }
+  }
+
+  String _authMessage(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'email-already-in-use':
+        return 'Ezzel az e-mail címmel már regisztráltak.';
+      case 'invalid-email':
+        return 'Érvénytelen e-mail cím.';
+      case 'weak-password':
+        return 'A jelszó túl gyenge, válassz hosszabbat.';
+      case 'user-not-found':
+      case 'wrong-password':
+      case 'invalid-credential':
+        return 'Hibás e-mail cím vagy jelszó.';
+      case 'user-disabled':
+        return 'Ez a fiók le van tiltva.';
+      case 'too-many-requests':
+        return 'Túl sok próbálkozás, várj egy kicsit, és próbáld újra.';
+      case 'network-request-failed':
+        return 'Nincs internetkapcsolat.';
+      case 'requires-recent-login':
+        return 'Biztonsági okból lépj be újra, és próbáld újra.';
+      case 'operation-not-allowed':
+        return 'Ez a belépési mód nincs bekapcsolva a Firebase-ben.';
+      default:
+        return 'Belépési hiba (${e.code}).';
+    }
+  }
+
+  String _firebaseMessage(FirebaseException e) {
+    switch (e.code) {
+      case 'permission-denied':
+      case 'unauthorized':
+      case 'unauthenticated':
+        return 'Nincs jogosultságod ehhez a művelethez.';
+      case 'unavailable':
+      case 'network-request-failed':
+        return 'Nincs internetkapcsolat, próbáld újra.';
+      case 'not-found':
+      case 'object-not-found':
+        return 'A keresett adat nem található.';
+      default:
+        return 'Szerverhiba (${e.code}), próbáld újra.';
+    }
+  }
+
+  /// A névtelen belépés az ügyfeleknek kell az értékeléshez.
+  Future<User> _ensureUser() async {
+    final current = _auth.currentUser;
+    if (current != null) return current;
+    final cred = await _guard(() => _auth.signInAnonymously());
+    return cred.user!;
+  }
+
+  Expert _expertFromMap(String id, Map<String, dynamic> m) {
+    int number(String key) => (m[key] as num?)?.toInt() ?? 0;
+    List<String> texts(String key) =>
+        ((m[key] as List?) ?? const []).map((e) => e.toString()).toList();
+    return Expert(
+      id: id,
+      name: (m['name'] as String?) ?? '',
+      prof: (m['prof'] as String?) ?? '',
+      dists: texts('dists'),
+      phone: (m['phone'] as String?) ?? '',
+      email: '', // az e-mail cím nem nyilvános
+      bio: (m['bio'] as String?) ?? '',
+      avatar: (m['avatarUrl'] as String?) ?? '',
+      badge: (m['badge'] as String?) ?? 'Új regisztrált',
+      workPhotos: texts('workPhotos'),
+      reviews: [],
+      profileViews: number('profileViews'),
+      callClicks: number('callClicks'),
+      ratingSum: number('ratingSum'),
+      ratingCount: number('ratingCount'),
+    );
+  }
+
+  @override
+  Future<List<Expert>> fetchExperts() => _guard(() async {
+    final snap = await _db
+        .collection('experts')
+        .orderBy('createdAt', descending: true)
+        .limit(300)
+        .get();
+    return snap.docs.map((d) => _expertFromMap(d.id, d.data())).toList();
+  });
+
+  @override
+  Future<List<Review>> fetchReviews(String expertId) => _guard(() async {
+    final snap = await _expertRef(expertId)
+        .collection('reviews')
+        .orderBy('createdAt', descending: true)
+        .limit(100)
+        .get();
+    return snap.docs.map((d) {
+      final m = d.data();
+      return Review(
+        authorName: (m['authorName'] as String?) ?? '',
+        comment: (m['comment'] as String?) ?? '',
+        rating: (m['rating'] as num?)?.toInt() ?? 0,
+        date: (m['date'] as String?) ?? '',
+      );
+    }).toList();
+  });
+
+  Future<String> _upload(
+    String uid,
+    String name,
+    String path,
+    List<Reference> uploaded,
+  ) async {
+    final ref = _storage.ref('experts/$uid/$name.jpg');
+    final isPng = path.toLowerCase().endsWith('.png');
+    await ref.putFile(
+      File(path),
+      SettableMetadata(contentType: isPng ? 'image/png' : 'image/jpeg'),
+    );
+    uploaded.add(ref);
+    return ref.getDownloadURL();
+  }
+
+  @override
+  Future<RegistrationResult> register(NewExpertData d) => _guard(() async {
+    final password = d.password;
+    if (password == null || password.length < 8) {
+      throw const RepositoryException('A jelszó legalább 8 karakter legyen.');
+    }
+    final email = d.email.trim();
+    final cred = await _auth.createUserWithEmailAndPassword(
+      email: email,
+      password: password,
+    );
+    final user = cred.user!;
+    final uid = user.uid;
+    final uploaded = <Reference>[];
+    try {
+      final avatarUrl = await _upload(uid, 'avatar', d.avatarPath, uploaded);
+      final photoUrls = <String>[];
+      for (var i = 0; i < d.workPhotoPaths.length; i++) {
+        photoUrls.add(
+          await _upload(uid, 'work_$i', d.workPhotoPaths[i], uploaded),
+        );
+      }
+      final bio = d.bio.isNotEmpty ? d.bio : 'Szakember leírása.';
+
+      final batch = _db.batch();
+      batch.set(_expertRef(uid), {
+        'name': d.name,
+        'prof': d.prof,
+        'dists': d.dists,
+        'phone': d.phone,
+        'bio': bio,
+        'avatarUrl': avatarUrl,
+        'workPhotos': photoUrls,
+        'badge': 'Új regisztrált',
+        'ratingSum': 0,
+        'ratingCount': 0,
+        'profileViews': 0,
+        'callClicks': 0,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      batch.set(_db.collection('expertsPrivate').doc(uid), {
+        'email': email,
+        'acceptedLegalVersion': d.acceptedLegalVersion,
+        'acceptedAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+
+      final expert = Expert(
+        id: uid,
+        name: d.name,
+        prof: d.prof,
+        dists: List<String>.of(d.dists),
+        phone: d.phone,
+        email: '',
+        bio: bio,
+        avatar: avatarUrl,
+        badge: 'Új regisztrált',
+        workPhotos: photoUrls,
+        reviews: [],
+      );
+      return RegistrationResult(expert, null);
+    } catch (_) {
+      // Visszagörgetés: így az e-mail cím nem marad foglalt egy félkész profil
+      // miatt.
+      for (final ref in uploaded) {
+        try {
+          await ref.delete();
+        } catch (_) {}
+      }
+      try {
+        await user.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  });
+
+  @override
+  Future<void> signIn(String email, String password) => _guard(() async {
+    await _auth.signInWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+  });
+
+  @override
+  Future<void> signOut() => _guard(() async {
+    await _auth.signOut();
+  });
+
+  @override
+  Future<void> sendPasswordReset(String email) => _guard(() async {
+    await _auth.sendPasswordResetEmail(email: email.trim());
+  });
+
+  @override
+  Future<void> deleteExpert(
+    String id, {
+    String? deleteCode,
+    String? password,
+  }) => _guard(() async {
+    final user = _auth.currentUser;
+    if (user == null || user.isAnonymous || user.uid != id) {
+      throw const RepositoryException(
+        'Csak a saját profilodat törölheted. Lépj be a fiókoddal!',
+      );
+    }
+    final email = user.email;
+    if (password == null || password.isEmpty || email == null) {
+      throw const RepositoryException('Add meg a jelszavadat a törléshez.');
+    }
+    await user.reauthenticateWithCredential(
+      EmailAuthProvider.credential(email: email, password: password),
+    );
+
+    final expertRef = _expertRef(id);
+    final reviews = (await expertRef.collection('reviews').get()).docs;
+    const chunk = 400;
+
+    // Az első csomagban törlődik a profil is, a szabályok ezt várják az
+    // értékelések törléséhez.
+    final first = _db.batch();
+    for (final r in reviews.take(chunk)) {
+      first.delete(r.reference);
+    }
+    first.delete(expertRef);
+    first.delete(_db.collection('expertsPrivate').doc(id));
+    await first.commit();
+
+    for (var i = chunk; i < reviews.length; i += chunk) {
+      final batch = _db.batch();
+      for (final r in reviews.skip(i).take(chunk)) {
+        batch.delete(r.reference);
+      }
+      await batch.commit();
+    }
+
+    try {
+      final files = await _storage.ref('experts/$id').listAll();
+      for (final f in files.items) {
+        await f.delete();
+      }
+    } catch (_) {}
+
+    await user.delete();
+  });
+
+  @override
+  Future<Expert> addReview(String expertId, Review review) => _guard(() async {
+    final name = review.authorName.trim();
+    final comment = review.comment.trim();
+    if (name.isEmpty || comment.isEmpty) {
+      throw const RepositoryException('Írd be a neved és a véleményed!');
+    }
+    if (review.rating < 1 || review.rating > 5) {
+      throw const RepositoryException(
+        'Az értékelés 1 és 5 csillag között lehet.',
+      );
+    }
+    final user = await _ensureUser();
+    if (user.uid == expertId) {
+      throw const RepositoryException('A saját profilodat nem értékelheted.');
+    }
+
+    final expertRef = _expertRef(expertId);
+    final reviewRef = expertRef.collection('reviews').doc(user.uid);
+
+    final data = await _db.runTransaction<Map<String, dynamic>>((tx) async {
+      final expertSnap = await tx.get(expertRef);
+      final existing = await tx.get(reviewRef);
+      if (!expertSnap.exists) {
+        throw const RepositoryException('A szakember már nem található.');
+      }
+      if (existing.exists) {
+        throw const RepositoryException('Ezt a szakembert már értékelted.');
+      }
+      final m = expertSnap.data()!;
+      final newSum = ((m['ratingSum'] as num?)?.toInt() ?? 0) + review.rating;
+      final newCount = ((m['ratingCount'] as num?)?.toInt() ?? 0) + 1;
+      tx.set(reviewRef, {
+        'authorName': name,
+        'comment': comment,
+        'rating': review.rating,
+        'date': review.date,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      tx.update(expertRef, {'ratingSum': newSum, 'ratingCount': newCount});
+      return {...m, 'ratingSum': newSum, 'ratingCount': newCount};
+    });
+    return _expertFromMap(expertId, data);
+  });
+
+  @override
+  Future<void> trackProfileView(String expertId) => _guard(() async {
+    await _ensureUser();
+    await _expertRef(expertId)
+        .update({'profileViews': FieldValue.increment(1)});
+  });
+
+  @override
+  Future<void> trackCall(String expertId) => _guard(() async {
+    await _ensureUser();
+    await _expertRef(expertId).update({'callClicks': FieldValue.increment(1)});
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -684,13 +1210,43 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   @override
   void initState() {
     super.initState();
+    repo.loggedInExpertId.addListener(_onAuthChange);
     _load();
   }
 
   @override
   void dispose() {
+    repo.loggedInExpertId.removeListener(_onAuthChange);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onAuthChange() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openLogin() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => LoginDialog(
+        onSignIn: repo.signIn,
+        onResetPassword: repo.sendPasswordReset,
+      ),
+    );
+    if (ok == true && mounted) {
+      showMessage(context, 'Sikeres belépés!', color: Colors.green);
+    }
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await repo.signOut();
+      if (!mounted) return;
+      showMessage(context, 'Kijelentkeztél.');
+    } catch (e) {
+      if (!mounted) return;
+      showMessage(context, errorText(e), color: Colors.red);
+    }
   }
 
   Future<void> _load({bool silent = false}) async {
@@ -740,12 +1296,45 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
       isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: _sheetShape,
-      builder: (_) => RegistrationSheet(onSubmit: repo.register),
+      builder: (_) => RegistrationSheet(
+        onSubmit: repo.register,
+        requirePassword: repo.supportsLogin,
+      ),
     );
     if (result == null || !mounted) return;
     await _load(silent: true);
     if (!mounted) return;
-    await _showDeleteCode(result.deleteCode);
+    final code = result.deleteCode;
+    if (code != null) {
+      await _showDeleteCode(code);
+    } else {
+      await _showRegistered();
+    }
+  }
+
+  Future<void> _showRegistered() {
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sikeres regisztráció!'),
+        content: const Text(
+          'A profilod elmentve, és be vagy jelentkezve.\n\n'
+          'Legközelebb a jobb felső belépés gombbal tudsz belépni az e-mail '
+          'címeddel és a jelszavaddal. A profilodat belépve, a jelszavad '
+          'megadásával törölheted.',
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orange,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Rendben'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showDeleteCode(String code) {
@@ -881,6 +1470,18 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
               tooltip: 'Regisztráltak megtekintése',
               onPressed: _openAdminSheet,
             ),
+          if (repo.supportsLogin)
+            repo.loggedInExpertId.value == null
+                ? IconButton(
+                    icon: const Icon(Icons.login, color: Colors.white),
+                    tooltip: 'Szakember belépés',
+                    onPressed: _openLogin,
+                  )
+                : IconButton(
+                    icon: const Icon(Icons.logout, color: Colors.white),
+                    tooltip: 'Kijelentkezés',
+                    onPressed: _signOut,
+                  ),
           IconButton(
             icon: const Icon(Icons.description_outlined, color: Colors.white),
             tooltip: 'ÁSZF és adatvédelem',
@@ -1059,7 +1660,7 @@ class ExpertCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final count = expert.reviews.length;
+    final count = expert.reviewCount;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -1199,6 +1800,28 @@ class ExpertDetailSheet extends StatefulWidget {
 
 class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
   late Expert _expert = widget.expert;
+  List<Review>? _reviews;
+  String? _reviewsError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReviews();
+  }
+
+  Future<void> _loadReviews() async {
+    try {
+      final list = await widget.repository.fetchReviews(_expert.id);
+      if (!mounted) return;
+      setState(() {
+        _reviews = list;
+        _reviewsError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _reviewsError = errorText(e));
+    }
+  }
 
   Future<void> _addReview() async {
     final updated = await showDialog<Expert>(
@@ -1210,17 +1833,23 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
     );
     if (updated != null && mounted) {
       setState(() => _expert = updated);
+      await _loadReviews();
     }
   }
 
   Future<void> _delete() async {
+    final usesPassword = widget.repository.supportsLogin;
     final deleted = await showDialog<bool>(
       context: context,
       builder: (_) => DeleteExpertDialog(
         expertName: _expert.name,
         isAdmin: widget.repository.isAdmin,
-        onSubmit: (code) =>
-            widget.repository.deleteExpert(_expert.id, deleteCode: code),
+        usesPassword: usesPassword,
+        onSubmit: (secret) => widget.repository.deleteExpert(
+          _expert.id,
+          deleteCode: usesPassword ? null : secret,
+          password: usesPassword ? secret : null,
+        ),
       ),
     );
     if (deleted == true && mounted) {
@@ -1304,7 +1933,7 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                     ),
                   ),
                   Text(
-                    ' (${e.reviews.length} értékelés)',
+                    ' (${e.reviewCount} értékelés)',
                     style: const TextStyle(color: Colors.grey, fontSize: 13),
                   ),
                 ],
@@ -1329,23 +1958,24 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
               const SizedBox(height: 10),
               _workPhotos(e),
               const SizedBox(height: 24),
-              Center(
-                child: OutlinedButton.icon(
-                  onPressed: _delete,
-                  icon: const Icon(
-                    Icons.delete_outline,
-                    color: Colors.red,
-                    size: 16,
-                  ),
-                  label: const Text(
-                    'Saját feltöltés törlése',
-                    style: TextStyle(color: Colors.red),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Colors.red),
+              if (widget.repository.canManage(e.id))
+                Center(
+                  child: OutlinedButton.icon(
+                    onPressed: _delete,
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.red,
+                      size: 16,
+                    ),
+                    label: const Text(
+                      'Saját feltöltés törlése',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Colors.red),
+                    ),
                   ),
                 ),
-              ),
               const SizedBox(height: 20),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1376,13 +2006,25 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                 ],
               ),
               const SizedBox(height: 10),
-              if (e.reviews.isEmpty)
+              if (_reviewsError != null)
+                Text(
+                  _reviewsError!,
+                  style: const TextStyle(color: Colors.red, fontSize: 13),
+                )
+              else if (_reviews == null)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(12),
+                    child: CircularProgressIndicator(),
+                  ),
+                )
+              else if (_reviews!.isEmpty)
                 const Text(
                   'Még nincs értékelés.',
                   style: TextStyle(color: Colors.grey, fontSize: 13),
                 )
               else
-                ...e.reviews.map(_reviewCard),
+                ..._reviews!.map(_reviewCard),
               const SizedBox(height: 30),
             ],
           ),
@@ -1690,13 +2332,18 @@ class _AddReviewDialogState extends State<AddReviewDialog> {
 class DeleteExpertDialog extends StatefulWidget {
   final String expertName;
   final bool isAdmin;
-  final Future<void> Function(String code) onSubmit;
+
+  /// Igaz: a belépett szakember a jelszavával töröl (Firebase).
+  /// Hamis: a regisztrációkor kapott törlési kóddal (helyi demó).
+  final bool usesPassword;
+  final Future<void> Function(String secret) onSubmit;
 
   const DeleteExpertDialog({
     super.key,
     required this.expertName,
     required this.isAdmin,
     required this.onSubmit,
+    this.usesPassword = false,
   });
 
   @override
@@ -1743,6 +2390,9 @@ class _DeleteExpertDialogState extends State<DeleteExpertDialog> {
           Text(
             widget.isAdmin
                 ? 'Admin módban kód nélkül is törölheted a profilt.'
+                : widget.usesPassword
+                ? 'A profilod, a képeid és az értékeléseid véglegesen '
+                      'törlődnek. A megerősítéshez add meg a jelszavadat:'
                 : 'Add meg a regisztrációkor kapott törlési kódot:',
           ),
           const SizedBox(height: 10),
@@ -1750,9 +2400,15 @@ class _DeleteExpertDialogState extends State<DeleteExpertDialog> {
             TextField(
               controller: _codeC,
               enabled: !_busy,
-              textCapitalization: TextCapitalization.characters,
+              obscureText: widget.usesPassword,
+              autocorrect: !widget.usesPassword,
+              textCapitalization: widget.usesPassword
+                  ? TextCapitalization.none
+                  : TextCapitalization.characters,
               decoration: InputDecoration(
-                labelText: 'Törlési kód (pl. FM-XXXXXXXX)',
+                labelText: widget.usesPassword
+                    ? 'Jelszó'
+                    : 'Törlési kód (pl. FM-XXXXXXXX)',
                 errorText: _error,
               ),
             )
@@ -1784,12 +2440,194 @@ class _DeleteExpertDialogState extends State<DeleteExpertDialog> {
   }
 }
 
+// --- Bejelentkezés (szakembereknek) -----------------------------------------
+
+class LoginDialog extends StatefulWidget {
+  final Future<void> Function(String email, String password) onSignIn;
+  final Future<void> Function(String email) onResetPassword;
+
+  const LoginDialog({
+    super.key,
+    required this.onSignIn,
+    required this.onResetPassword,
+  });
+
+  @override
+  State<LoginDialog> createState() => _LoginDialogState();
+}
+
+class _LoginDialogState extends State<LoginDialog> {
+  final TextEditingController _emailC = TextEditingController();
+  final TextEditingController _passC = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  String? _info;
+
+  @override
+  void dispose() {
+    _emailC.dispose();
+    _passC.dispose();
+    super.dispose();
+  }
+
+  bool get _emailOk =>
+      RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_emailC.text.trim());
+
+  Future<void> _signIn() async {
+    if (!_emailOk) {
+      setState(() {
+        _error = 'Add meg a regisztrációkor használt e-mail címet.';
+        _info = null;
+      });
+      return;
+    }
+    if (_passC.text.isEmpty) {
+      setState(() {
+        _error = 'Add meg a jelszavadat.';
+        _info = null;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      await widget.onSignIn(_emailC.text.trim(), _passC.text);
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = errorText(e);
+      });
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    if (!_emailOk) {
+      setState(() {
+        _error = 'Írd be fent az e-mail címedet, és utána kérj új jelszót.';
+        _info = null;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      await widget.onResetPassword(_emailC.text.trim());
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _info =
+            'Ha ez az e-mail cím regisztrálva van, elküldtük a jelszó '
+            'visszaállító levelet. Nézd meg a spam mappát is.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = errorText(e);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Szakember belépés'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Ügyfelként nem kell belépned. Ez csak a regisztrált '
+              'szakembereknek kell, a saját profil kezeléséhez.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _emailC,
+              enabled: !_busy,
+              keyboardType: TextInputType.emailAddress,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'E-mail cím'),
+            ),
+            TextField(
+              controller: _passC,
+              enabled: !_busy,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              onSubmitted: (_) => _busy ? null : _signIn(),
+              decoration: const InputDecoration(labelText: 'Jelszó'),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _busy ? null : _resetPassword,
+                child: const Text(
+                  'Elfelejtett jelszó',
+                  style: TextStyle(fontSize: 13),
+                ),
+              ),
+            ),
+            if (_error != null)
+              Text(
+                _error!,
+                style: const TextStyle(color: Colors.red, fontSize: 13),
+              ),
+            if (_info != null)
+              Text(
+                _info!,
+                style: const TextStyle(color: Colors.green, fontSize: 13),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: const Text('Mégse'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.orange,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _busy ? null : _signIn,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Belépés'),
+        ),
+      ],
+    );
+  }
+}
+
 // --- Regisztráció ----------------------------------------------------------
 
 class RegistrationSheet extends StatefulWidget {
   final Future<RegistrationResult> Function(NewExpertData data) onSubmit;
 
-  const RegistrationSheet({super.key, required this.onSubmit});
+  /// Igaz (Firebase): a szakember jelszót is választ a belépéshez.
+  final bool requirePassword;
+
+  const RegistrationSheet({
+    super.key,
+    required this.onSubmit,
+    this.requirePassword = false,
+  });
 
   @override
   State<RegistrationSheet> createState() => _RegistrationSheetState();
@@ -1800,6 +2638,8 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
   final TextEditingController _phoneC = TextEditingController();
   final TextEditingController _emailC = TextEditingController();
   final TextEditingController _bioC = TextEditingController();
+  final TextEditingController _passC = TextEditingController();
+  final TextEditingController _pass2C = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
   String _prof = kProfessions.first;
@@ -1816,6 +2656,8 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
     _phoneC.dispose();
     _emailC.dispose();
     _bioC.dispose();
+    _passC.dispose();
+    _pass2C.dispose();
     super.dispose();
   }
 
@@ -1823,8 +2665,11 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
     try {
       final XFile? image = await _picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1600,
-        imageQuality: 85,
+        // A profilkép kicsi (a listában apró körként látszik), így kevesebb
+        // adatot kell letölteni, ami olcsóbb a tárhelyen is.
+        maxWidth: avatar ? 600 : 1600,
+        maxHeight: avatar ? 600 : null,
+        imageQuality: avatar ? 80 : 85,
       );
       if (image == null || !mounted) return;
       setState(() {
@@ -1847,6 +2692,9 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
   String? _validate() {
     if (_avatarPath == null) return 'A profilkép feltöltése kötelező!';
     if (_nameC.text.trim().length < 3) return 'Add meg a teljes neved!';
+    if (_nameC.text.trim().length > 80) {
+      return 'A név legfeljebb 80 karakter lehet!';
+    }
 
     final phone = _phoneC.text.trim();
     final digits = phone.replaceAll(RegExp(r'\D'), '');
@@ -1860,6 +2708,14 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
     }
     if (_selectedDists.isEmpty) {
       return 'Válassz ki legalább egy kerületet!';
+    }
+    if (widget.requirePassword) {
+      if (_passC.text.length < 8) {
+        return 'A jelszó legalább 8 karakter legyen!';
+      }
+      if (_passC.text != _pass2C.text) {
+        return 'A két jelszó nem egyezik!';
+      }
     }
     if (!_acceptedLegal) {
       return 'A regisztrációhoz el kell fogadnod az ÁSZF-et és az '
@@ -1890,6 +2746,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
           avatarPath: _avatarPath!,
           workPhotoPaths: List<String>.of(_workPhotos),
           acceptedLegalVersion: kLegalVersion,
+          password: widget.requirePassword ? _passC.text : null,
         ),
       );
       if (!mounted) return;
@@ -1990,8 +2847,34 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               controller: _emailC,
               enabled: !_busy,
               keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(labelText: 'Valódi E-mail cím'),
+              decoration: InputDecoration(
+                labelText: widget.requirePassword
+                    ? 'E-mail cím (ezzel fogsz belépni)'
+                    : 'Valódi E-mail cím',
+              ),
             ),
+            if (widget.requirePassword) ...[
+              TextField(
+                controller: _passC,
+                enabled: !_busy,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'Jelszó (legalább 8 karakter)',
+                ),
+              ),
+              TextField(
+                controller: _pass2C,
+                enabled: !_busy,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'Jelszó még egyszer',
+                ),
+              ),
+            ],
             TextField(
               controller: _bioC,
               enabled: !_busy,
