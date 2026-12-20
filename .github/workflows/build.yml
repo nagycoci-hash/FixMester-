@@ -33,14 +33,20 @@ jobs:
           mkdir -p lib
           cp main.dart lib/main.dart
 
-      - name: Internet engedély hozzáadása
+      - name: Internet engedély, az app neve és a Firebase minimum Android verzió
         run: |
           sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|&\n    <uses-permission android:name="android.permission.INTERNET"/>|' android/app/src/main/AndroidManifest.xml
-          grep -n "INTERNET" android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:label="fixmester"|android:label="FixMester"|' android/app/src/main/AndroidManifest.xml
+          grep -n "INTERNET\|android:label" android/app/src/main/AndroidManifest.xml
+          # A Firebase legalább Android 6-ot (minSdk 23) kér.
+          sed -i -E 's/minSdk(Version)?[[:space:]]*=?[[:space:]]*flutter\.minSdkVersion/minSdk = 23/' android/app/build.gradle
+          grep -n "minSdk" android/app/build.gradle
+          grep -q "minSdk = 23" android/app/build.gradle || { echo "HIBA: a minSdk átírása nem sikerült"; exit 1; }
 
-      - name: Csomagok letöltése és APK építése
+      - name: Csomagok letöltése, ikon generálása és APK építése
         run: |
           flutter pub get
+          dart run flutter_launcher_icons
           flutter build apk --release
 
       - name: APK feltöltése letöltésre
