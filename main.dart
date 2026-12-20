@@ -71,6 +71,28 @@ const int kMaxWorkPhotos = 8;
 /// Éles (release) buildben sosem aktív. Valódi adminhoz szerveres bejelentkezés kell.
 const bool kDevAdmin = false;
 
+/// SZOLGÁLTATÓI ADATOK AZ ÁSZF-HEZ ÉS AZ ADATVÉDELMI TÁJÉKOZTATÓHOZ.
+/// Éles kiadás előtt írd át a szögletes zárójeles részeket a saját adataidra!
+/// (Debug módban az app figyelmeztet, amíg valahol még szögletes zárójel van.)
+const String kProviderName = '[SZOLGÁLTATÓ NEVE]';
+const String kProviderSeat = '[SZÉKHELY / LEVELEZÉSI CÍM]';
+const String kProviderRegNo = '[CÉGJEGYZÉKSZÁM / NYILVÁNTARTÁSI SZÁM]';
+const String kProviderTaxNo = '[ADÓSZÁM]';
+const String kContactEmail = '[KAPCSOLATI E-MAIL CÍM]';
+
+/// Az ÁSZF és az adatvédelmi tájékoztató verziója (dátum). Ha módosítod a
+/// szövegeket, írd át; szerverrel ezt kell elmenteni a regisztrációkor.
+const String kLegalVersion = '2026-12-20';
+
+bool get legalPlaceholdersLeft => [
+  kProviderName,
+  kProviderSeat,
+  kProviderRegNo,
+  kProviderTaxNo,
+  kContactEmail,
+  kProcessors,
+].any((s) => s.startsWith('['));
+
 // ---------------------------------------------------------------------------
 // 2. MODELLEK
 // ---------------------------------------------------------------------------
@@ -141,6 +163,10 @@ class NewExpertData {
   final String avatarPath;
   final List<String> workPhotoPaths;
 
+  /// Az elfogadott ÁSZF / adatvédelmi tájékoztató verziója (kLegalVersion).
+  /// Szerverrel a regisztráció időpontjával együtt kell eltárolni.
+  final String acceptedLegalVersion;
+
   const NewExpertData({
     required this.name,
     required this.prof,
@@ -150,6 +176,7 @@ class NewExpertData {
     required this.bio,
     required this.avatarPath,
     required this.workPhotoPaths,
+    required this.acceptedLegalVersion,
   });
 }
 
@@ -854,6 +881,11 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
               tooltip: 'Regisztráltak megtekintése',
               onPressed: _openAdminSheet,
             ),
+          IconButton(
+            icon: const Icon(Icons.description_outlined, color: Colors.white),
+            tooltip: 'ÁSZF és adatvédelem',
+            onPressed: () => openLegalScreen(context),
+          ),
           IconButton(
             icon: const Icon(Icons.person_add, color: Colors.white),
             tooltip: 'Új Szaki',
@@ -1603,6 +1635,21 @@ class _AddReviewDialogState extends State<AddReviewDialog> {
               maxLength: 500,
               decoration: const InputDecoration(labelText: 'Vélemény...'),
             ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => openLegalScreen(context),
+                child: const Text(
+                  'Az értékelésre az ÁSZF szabályai vonatkoznak',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -1759,6 +1806,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
   final Set<String> _selectedDists = {};
   String? _avatarPath;
   final List<String> _workPhotos = [];
+  bool _acceptedLegal = false;
   bool _busy = false;
   String? _error;
 
@@ -1813,6 +1861,10 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
     if (_selectedDists.isEmpty) {
       return 'Válassz ki legalább egy kerületet!';
     }
+    if (!_acceptedLegal) {
+      return 'A regisztrációhoz el kell fogadnod az ÁSZF-et és az '
+          'adatvédelmi tájékoztatót!';
+    }
     return null;
   }
 
@@ -1837,6 +1889,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
           bio: _bioC.text.trim(),
           avatarPath: _avatarPath!,
           workPhotoPaths: List<String>.of(_workPhotos),
+          acceptedLegalVersion: kLegalVersion,
         ),
       );
       if (!mounted) return;
@@ -1945,6 +1998,33 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               maxLength: 300,
               maxLines: 2,
               decoration: const InputDecoration(labelText: 'Rövid leírás'),
+            ),
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              value: _acceptedLegal,
+              activeColor: Colors.orange,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _acceptedLegal = v ?? false),
+              title: const Text(
+                'Elolvastam és elfogadom az ÁSZF-et és az adatvédelmi '
+                'tájékoztatót. Tudomásul veszem, hogy a nevem, telefonszámom, '
+                'képeim és a profilom adatai az appban nyilvánosan megjelennek.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => openLegalScreen(context),
+                icon: const Icon(Icons.description_outlined, size: 16),
+                label: const Text(
+                  'ÁSZF és adatvédelmi tájékoztató megnyitása',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+              ),
             ),
             if (_error != null)
               Padding(
@@ -2225,6 +2305,323 @@ class _AdminRegistrationsSheetState extends State<AdminRegistrationsSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. JOGI SZÖVEGEK (ÁSZF ÉS ADATVÉDELMI TÁJÉKOZTATÓ)
+// ---------------------------------------------------------------------------
+//
+// FIGYELEM: ez általános minta, nem jogi tanács. Éles használat előtt töltsd ki
+// a szolgáltatói adatokat (kProvider... konstansok a fájl tetején), és
+// ellenőriztesd jogásszal. A díjakra és a fizetésre vonatkozó részeket a fizetés
+// bevezetésekor ki kell egészíteni.
+
+const String kProcessors =
+    '[ADATFELDOLGOZÓK NEVE, PL. TÁRHELY- ÉS FIZETÉSI SZOLGÁLTATÓ]';
+
+class LegalSection {
+  final String title;
+  final String body;
+  const LegalSection(this.title, this.body);
+}
+
+void openLegalScreen(BuildContext context) {
+  Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => const LegalScreen()));
+}
+
+final List<LegalSection> kTermsSections = [
+  const LegalSection(
+    'A szolgáltatásról',
+    'A FixMester egy online szakember-kereső alkalmazás. Segít az ügyfeleknek '
+        'szakembereket (például vízszerelőt, villanyszerelőt, festőt) találni a '
+        'saját kerületükben. A szakemberek az appban bemutatkozó adatlapot '
+        'hozhatnak létre, az ügyfelek pedig telefonon közvetlenül felvehetik '
+        'velük a kapcsolatot.\n\n'
+        'A FixMester nem vállalkozó, nem vállal munkát, és nem vesz részt az '
+        'ügyfél és a szakember között létrejövő szerződésben. A munka '
+        'megrendelése, az árban való megállapodás, a teljesítés és a számlázás '
+        'kizárólag az ügyfél és a szakember ügye.',
+  ),
+  LegalSection(
+    'A szolgáltató adatai',
+    'Név: $kProviderName\n'
+        'Székhely: $kProviderSeat\n'
+        'Nyilvántartási szám: $kProviderRegNo\n'
+        'Adószám: $kProviderTaxNo\n'
+        'E-mail: $kContactEmail',
+  ),
+  const LegalSection(
+    'Ki használhatja az appot',
+    'Az app használatához betöltött 18. életév és cselekvőképesség szükséges. '
+        'Az ügyfelek regisztráció nélkül kereshetnek szakembert és hívhatják őt. '
+        'Szakemberként regisztrációval hozhatsz létre profilt.',
+  ),
+  const LegalSection(
+    'Szakemberek regisztrációja',
+    'A regisztrációkor csak valós, pontos adatot adhatsz meg, és csak a saját '
+        'nevedben (vagy a vállalkozásod nevében) hozhatsz létre profilt.\n\n'
+        'Te felelsz azért, hogy rendelkezel a tevékenységed végzéséhez szükséges '
+        'jogosultságokkal (például vállalkozói igazolvány vagy cég, ahol kell: '
+        'szakmai képesítés vagy engedély), és hogy a munkádról szabályosan '
+        'számlát adsz, és az adókat megfizeted.\n\n'
+        'A megadott név, telefonszám, kerületek, bemutatkozás és képek az '
+        'appban nyilvánosan megjelennek.\n\n'
+        'A profilodat a regisztrációkor kapott törlési kóddal bármikor '
+        'törölheted. A kódot őrizd meg: ha elvész, a profil törlését a '
+        '$kContactEmail címen kérheted, az adataid ellenőrzése után.',
+  ),
+  const LegalSection(
+    'Tartalmi szabályok',
+    'Tilos hamis vagy félrevezető adatot megadni (például nem létező '
+        'végzettséget vagy más munkáit saját munkaként feltüntetni), valamint '
+        'jogsértő, sértő, gyűlöletkeltő vagy szexuális tartalmat, továbbá '
+        'kéretlen reklámot közzétenni.\n\n'
+        'Csak olyan képet tölts fel, amelyhez jogod van, és amelyen más személy '
+        'vagy ügyfél lakásának felismerhető részletei az ő hozzájárulása nélkül '
+        'nem szerepelnek.\n\n'
+        'A feltöltött szöveget és képeket a Szolgáltató kizárólag az app '
+        'működtetéséhez, a profilod megjelenítéséhez használja fel.\n\n'
+        'A szabályokat megszegő profilt vagy tartalmat a Szolgáltató '
+        'eltávolíthatja.',
+  ),
+  LegalSection(
+    'Értékelések',
+    'Értékelést az írhat, aki ténylegesen igénybe vette a szakember '
+        'szolgáltatását, és csak a saját, valós tapasztalatát írhatja le.\n\n'
+        'Tilos saját magadat vagy a versenytársadat értékelni, hamis, sértő vagy '
+        'jogsértő véleményt írni, értékelésért pedig ellenszolgáltatást adni '
+        'vagy kérni.\n\n'
+        'A Szolgáltató jelenleg nem ellenőrzi minden egyes értékelés '
+        'valódiságát, ezért az értékelések csak tájékoztató jellegűek. A '
+        'szabályokat sértő értékelést a Szolgáltató eltávolíthatja. Ha egy '
+        'értékelést hamisnak vagy sértőnek tartasz, jelezd a $kContactEmail '
+        'címen.',
+  ),
+  const LegalSection(
+    'Felelősség',
+    'A szakemberek adatait, képesítését és munkáik minőségét a Szolgáltató nem '
+        'ellenőrzi, és a szakember által végzett munkáért, annak hibáiért, '
+        'késedelméért vagy az árért nem felel. Az ügyfél és a szakember közötti '
+        'szerződésből eredő igényeket (például jótállás, szavatosság, '
+        'kártérítés) egymással szemben kell érvényesíteni.\n\n'
+        'A Szolgáltató nem garantálja, hogy az app megszakítás és hiba nélkül '
+        'működik.\n\n'
+        'A Szolgáltató a felelősségét a jogszabályok által megengedett '
+        'legnagyobb mértékben kizárja. Ez nem érinti a jogszabály által '
+        'kizárhatatlan felelősséget, például a szándékosan okozott kárért, '
+        'illetve az emberi élet, testi épség vagy egészség megsértésével okozott '
+        'kárért való felelősséget.',
+  ),
+  const LegalSection(
+    'Díjak',
+    'Az app használata az ügyfelek számára díjmentes. A szakemberek számára a '
+        'szolgáltatás a béta időszak alatt jelenleg díjmentes.\n\n'
+        'Ha a Szolgáltató a szakembereknek díjat vezet be (például havi '
+        'előfizetést), annak összegéről, a számlázás és a lemondás módjáról a '
+        'fizetés előtt egyértelműen tájékoztatást ad, és díjat csak a szakember '
+        'kifejezett jóváhagyása után számláz.',
+  ),
+  const LegalSection(
+    'Béta jelleg és módosítások',
+    'Az app béta verzió: a funkciók változhatnak, és hibák előfordulhatnak. A '
+        'Szolgáltató az appot vagy annak egyes részeit módosíthatja, '
+        'szüneteltetheti vagy megszüntetheti.\n\n'
+        'Az ÁSZF módosításáról az appban tájékoztatunk, a hatályos változat '
+        'verziószáma a szöveg tetején látható. Lényeges módosításnál a '
+        'regisztrált szakemberektől újra elfogadást kérünk.',
+  ),
+  LegalSection(
+    'Panaszkezelés, jogviták',
+    'Panaszodat a $kContactEmail címen jelezheted, és igyekszünk 30 napon belül '
+        'érdemben válaszolni.\n\n'
+        'Fogyasztói jogvita esetén a fogyasztó a lakóhelye szerinti békéltető '
+        'testülethez is fordulhat.\n\n'
+        'Az ÁSZF-re és a szolgáltatásra a magyar jog az irányadó.',
+  ),
+];
+
+final List<LegalSection> kPrivacySections = [
+  LegalSection(
+    'Az adatkezelő',
+    'Az adatkezelő: $kProviderName (székhely: $kProviderSeat, e-mail: '
+        '$kContactEmail).\n\n'
+        'Az adatkezelés a természetes személyek személyes adatainak védelméről '
+        'szóló (EU) 2016/679 rendelet (GDPR) és az információs önrendelkezési '
+        'jogról és az információszabadságról szóló 2011. évi CXII. törvény '
+        'szerint történik.',
+  ),
+  const LegalSection(
+    'Milyen adatokat kezelünk',
+    'Szakembereknél: név, szakma, kerületek, telefonszám, e-mail cím, '
+        'bemutatkozó szöveg, profilkép, munkaképek, valamint az adatlap '
+        'megtekintéseinek és a hívás gomb megnyomásainak száma.\n\n'
+        'Értékelőknél: az általad megadott név, a csillagos értékelés, a '
+        'vélemény szövege és a dátum.\n\n'
+        'Az ügyfelek az értékelésen kívül nem adnak meg adatot. Az app nem kér '
+        'helyadatot, és nem fér hozzá a névjegyzékedhez. A galériából csak azokat '
+        'a képeket olvassa be, amelyeket te választasz ki. A hívás gomb a '
+        'telefon tárcsázóját nyitja meg, a hívás tartalmáról az app nem tud.',
+  ),
+  const LegalSection(
+    'Mi jelenik meg nyilvánosan',
+    'A szakember neve, szakmája, kerületei, telefonszáma, bemutatkozása, '
+        'profilképe és munkaképei, valamint az értékelések (az értékelő neve, '
+        'csillagai és szövege) az appot használó bárki számára láthatók. A '
+        'szakember e-mail címe nem jelenik meg a profilon.',
+  ),
+  const LegalSection(
+    'Az adatkezelés célja és jogalapja',
+    '• Profil létrehozása és megjelenítése az appban: szerződés teljesítése '
+        '(GDPR 6. cikk (1) b)), valamint a nyilvános megjelenítéshez adott '
+        'hozzájárulásod (6. cikk (1) a)).\n'
+        '• Értékelések megjelenítése: hozzájárulásod (6. cikk (1) a)).\n'
+        '• Megtekintési és hívási statisztika, az app működtetése és fejlesztése: '
+        'a Szolgáltató jogos érdeke (6. cikk (1) f)).\n'
+        '• Kapcsolattartás, panaszkezelés: jogos érdek, illetve jogi '
+        'kötelezettség.\n\n'
+        'A hozzájárulásodat bármikor visszavonhatod, ez nem érinti a '
+        'visszavonás előtti adatkezelés jogszerűségét.',
+  ),
+  const LegalSection(
+    'Meddig őrizzük az adatokat',
+    'A profil adatait a profil törléséig, az értékeléseket az értékelt '
+        'szakember profiljának törléséig vagy az értékelés eltávolításáig '
+        'kezeljük. A törlés után az adatokat haladéktalanul töröljük, kivéve, ha '
+        'jogszabály (például számviteli szabály) megőrzésre kötelez.',
+  ),
+  const LegalSection(
+    'Kinek adjuk át az adatokat',
+    'Az adatokat nem adjuk el, és reklámcélra nem adjuk át. Az app '
+        'működtetéséhez adatfeldolgozókat vehetünk igénybe (például tárhely- és '
+        'szerverszolgáltatót, e-mail-küldő és fizetési szolgáltatót). '
+        'Adatfeldolgozók: $kProcessors\n\n'
+        'Ha az adatok az Európai Gazdasági Térségen kívülre kerülnek, erről '
+        'külön tájékoztatást adunk.',
+  ),
+  LegalSection(
+    'A te jogaid',
+    'Kérheted, hogy tájékoztassunk az adataid kezeléséről, hozzáférhess a '
+        'rólad tárolt adatokhoz, kijavítsuk vagy töröljük őket, korlátozzuk a '
+        'kezelésüket, kérheted az adataid hordozhatóságát, és tiltakozhatsz a '
+        'jogos érdeken alapuló kezelés ellen. Kérésedet a $kContactEmail '
+        'címen add le, és legkésőbb egy hónapon belül válaszolunk. A saját '
+        'profilodat a törlési kóddal bármikor törölheted az appban.\n\n'
+        'Panasz esetén a Nemzeti Adatvédelmi és Információszabadság '
+        'Hatósághoz (NAIH, 1055 Budapest, Falk Miksa utca 9-11., naih.hu) '
+        'fordulhatsz, vagy bírósághoz is fordulhatsz.',
+  ),
+  const LegalSection(
+    'Adatbiztonság',
+    'Az adatok védelme érdekében megfelelő technikai és szervezési '
+        'intézkedéseket alkalmazunk. Őrizd meg biztonságban a regisztrációkor '
+        'kapott törlési kódot, mert azzal bárki törölheti a profilodat.',
+  ),
+  const LegalSection(
+    'Gyermekek',
+    'Az app 18 év felettieknek készült, kiskorúaktól tudatosan nem gyűjtünk '
+        'adatot.',
+  ),
+  LegalSection(
+    'Módosítás',
+    'Az adatvédelmi tájékoztatót módosíthatjuk. A mindenkor hatályos változat '
+        'az appban érhető el, a verzió dátuma: $kLegalVersion.',
+  ),
+];
+
+class LegalScreen extends StatelessWidget {
+  const LegalScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: Colors.orange,
+          foregroundColor: Colors.white,
+          title: const Text('Jogi tudnivalók'),
+          bottom: const TabBar(
+            indicatorColor: Colors.white,
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            tabs: [
+              Tab(text: 'ÁSZF'),
+              Tab(text: 'Adatvédelem'),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _LegalPage(
+              title: 'Általános Szerződési Feltételek',
+              sections: kTermsSections,
+            ),
+            _LegalPage(
+              title: 'Adatvédelmi tájékoztató',
+              sections: kPrivacySections,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LegalPage extends StatelessWidget {
+  final String title;
+  final List<LegalSection> sections;
+
+  const _LegalPage({required this.title, required this.sections});
+
+  @override
+  Widget build(BuildContext context) {
+    final showWarning = kDebugMode && legalPlaceholdersLeft;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (showWarning)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.red.shade50,
+              border: Border.all(color: Colors.red.shade300),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Text(
+              'FEJLESZTŐI FIGYELMEZTETÉS: a szolgáltatói adatok még nincsenek '
+              'kitöltve (kProvider... konstansok a main.dart tetején). Éles '
+              'kiadás előtt töltsd ki őket! Ez az üzenet csak debug módban '
+              'látszik.',
+              style: TextStyle(color: Colors.red, fontSize: 12.5),
+            ),
+          ),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Verzió: $kLegalVersion',
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        const SizedBox(height: 16),
+        for (var i = 0; i < sections.length; i++) ...[
+          Text(
+            '${i + 1}. ${sections[i].title}',
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            sections[i].body,
+            style: const TextStyle(fontSize: 14, height: 1.4),
+          ),
+          const SizedBox(height: 18),
+        ],
+      ],
     );
   }
 }
