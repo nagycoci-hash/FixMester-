@@ -108,11 +108,25 @@ const List<String> kDistricts = [
   'II. kerület',
   'III. kerület',
   'IV. kerület',
+  'V. kerület',
+  'VI. kerület',
+  'VII. kerület',
+  'VIII. kerület',
+  'IX. kerület',
+  'X. kerület',
   'XI. kerület',
   'XII. kerület',
   'XIII. kerület',
   'XIV. kerület',
+  'XV. kerület',
   'XVI. kerület',
+  'XVII. kerület',
+  'XVIII. kerület',
+  'XIX. kerület',
+  'XX. kerület',
+  'XXI. kerület',
+  'XXII. kerület',
+  'XXIII. kerület',
 ];
 
 const int kMaxWorkPhotos = 8;
@@ -1135,6 +1149,77 @@ Future<void> callExpert(
   }
 }
 
+/// Teljes képernyős képnézegető: lapozható, két ujjal nagyítható.
+void openPhotoViewer(BuildContext context, List<String> photos, int index) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => PhotoViewerScreen(photos: photos, initialIndex: index),
+    ),
+  );
+}
+
+class PhotoViewerScreen extends StatefulWidget {
+  final List<String> photos;
+  final int initialIndex;
+
+  const PhotoViewerScreen({
+    super.key,
+    required this.photos,
+    this.initialIndex = 0,
+  });
+
+  @override
+  State<PhotoViewerScreen> createState() => _PhotoViewerScreenState();
+}
+
+class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
+  late final PageController _controller;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex;
+    _controller = PageController(initialPage: widget.initialIndex);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(
+          '${_index + 1} / ${widget.photos.length}',
+          style: const TextStyle(fontSize: 16),
+        ),
+      ),
+      body: PageView.builder(
+        controller: _controller,
+        itemCount: widget.photos.length,
+        onPageChanged: (i) => setState(() => _index = i),
+        itemBuilder: (context, i) {
+          return InteractiveViewer(
+            minScale: 1,
+            maxScale: 5,
+            child: SizedBox.expand(
+              child: AppImage(path: widget.photos[i], fit: BoxFit.contain),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 5. KÉPERNYŐK
 // ---------------------------------------------------------------------------
@@ -1566,12 +1651,19 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
             tooltip: 'ÁSZF és adatvédelem',
             onPressed: () => openLegalScreen(context),
           ),
-          IconButton(
-            icon: const Icon(Icons.person_add, color: Colors.white),
-            tooltip: 'Új Szaki',
-            onPressed: _openRegistration,
-          ),
         ],
+      ),
+      // Nagy, felirattal ellátott lebegő gomb, hogy mindenki megtalálja.
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+        onPressed: _openRegistration,
+        icon: const Icon(Icons.person_add),
+        label: const Text(
+          'Új szakember regisztrálása',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
       ),
       body: Column(
         children: [
@@ -1756,7 +1848,8 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
             )
           : ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(12),
+              // Alul hely marad a lebegő gombnak.
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
               itemCount: filtered.length,
               itemBuilder: (context, index) {
                 final item = filtered[index];
@@ -2223,15 +2316,19 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
         scrollDirection: Axis.horizontal,
         itemCount: e.workPhotos.length,
         itemBuilder: (context, index) {
-          return Container(
-            margin: const EdgeInsets.only(right: 10),
-            width: 160,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: AppImage(
-                path: e.workPhotos[index],
-                width: 160,
-                height: 120,
+          // Koppintásra teljes képernyőn megnyílik, nagyítható és lapozható.
+          return GestureDetector(
+            onTap: () => openPhotoViewer(context, e.workPhotos, index),
+            child: Container(
+              margin: const EdgeInsets.only(right: 10),
+              width: 160,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: AppImage(
+                  path: e.workPhotos[index],
+                  width: 160,
+                  height: 120,
+                ),
               ),
             ),
           );
@@ -2939,7 +3036,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
             ),
             const SizedBox(height: 6),
             Container(
-              height: 130,
+              height: 220,
               decoration: BoxDecoration(
                 border: Border.all(color: Colors.grey.shade300),
                 borderRadius: BorderRadius.circular(8),
