@@ -803,6 +803,17 @@ const Map<String, List<String>> kTranslations = {
     'You have already reviewed this professional.',
     'Du hast diese Fachkraft bereits bewertet.',
   ],
+  'Ennyien találtak meg az appban': [
+    'People who found you in the app',
+    'So viele haben dich in der App gefunden',
+  ],
+  'Profilmegtekintés': ['Profile views', 'Profilaufrufe'],
+  'Híváskattintás': ['Call button taps', 'Klicks auf Anrufen'],
+  'A profilod létrehozása óta gyűjtött számok. A saját megnyitásaid és hívásaid nem számítanak, és azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.':
+      [
+        'Counted since you created your profile. Your own views and calls are not counted, and we cannot see whether a call was answered. Only you can see this card.',
+        'Gezählt seit der Erstellung deines Profils. Deine eigenen Aufrufe und Anrufe zählen nicht, und wir sehen nicht, ob ein Anruf angenommen wurde. Nur du siehst diese Karte.',
+      ],
 };
 
 // ---------------------------------------------------------------------------
@@ -1759,7 +1770,9 @@ Future<void> callExpert(
   ExpertRepository repo,
   Expert expert,
 ) async {
-  unawaited(repo.trackCall(expert.id).catchError((_) {}));
+  if (expert.id != repo.loggedInExpertId.value) {
+    unawaited(repo.trackCall(expert.id).catchError((_) {}));
+  }
   await dialNumber(context, expert.phone);
 }
 
@@ -2195,7 +2208,9 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   }
 
   Future<void> _openDetail(Expert expert) async {
-    unawaited(repo.trackProfileView(expert.id).catchError((_) {}));
+    if (expert.id != repo.loggedInExpertId.value) {
+      unawaited(repo.trackProfileView(expert.id).catchError((_) {}));
+    }
     final deleted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -2908,10 +2923,121 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
   List<Review>? _reviews;
   String? _reviewsError;
 
+  /// A belépett szakember a saját adatlapját nézi.
+  bool get _isOwn => widget.repository.loggedInExpertId.value == _expert.id;
+
   @override
   void initState() {
     super.initState();
     _loadReviews();
+    if (_isOwn) _refreshOwnStats();
+  }
+
+  /// A saját adatlapon friss számok kellenek, nem a lista betöltésekori régiek.
+  Future<void> _refreshOwnStats() async {
+    try {
+      final list = await widget.repository.fetchExperts();
+      if (!mounted) return;
+      final fresh = list.where((x) => x.id == _expert.id);
+      if (fresh.isNotEmpty) setState(() => _expert = fresh.first);
+    } catch (_) {
+      // Ha nem sikerül, a régi számok maradnak.
+    }
+  }
+
+  Widget _statTile(IconData icon, int value, String label) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: kOrangeDeep),
+              const SizedBox(width: 6),
+              Text(
+                '$value',
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                  color: kInk,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(label, style: const TextStyle(fontSize: 13, color: kMuted)),
+        ],
+      ),
+    );
+  }
+
+  /// Csak a szakember látja a saját adatlapján: mennyien találták meg az appban.
+  Widget _statsCard(Expert e) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF3E0),
+        border: Border.all(color: const Color(0xFFFFCC80)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.bar_chart, size: 20, color: kInk),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Ennyien találtak meg az appban',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: kInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _statTile(
+                  Icons.visibility_outlined,
+                  e.profileViews,
+                  tr('Profilmegtekintés'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _statTile(
+                  Icons.phone,
+                  e.callClicks,
+                  tr('Híváskattintás'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'A profilod létrehozása óta gyűjtött számok. A saját megnyitásaid és hívásaid nem számítanak, és azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.',
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.35,
+              color: Color(0xFF5A3A12),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadReviews() async {
@@ -3046,6 +3172,7 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                 ],
               ),
               const SizedBox(height: 20),
+              if (_isOwn) ...[_statsCard(e), const SizedBox(height: 20)],
               _phoneCard(e),
               const SizedBox(height: 20),
               const Text(
