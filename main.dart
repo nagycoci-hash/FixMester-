@@ -15,7 +15,7 @@
 //   storage.rules fájlokban vannak, ezeket a Firebase konzolba kell másolni.
 //
 // Szükséges csomagok (pubspec.yaml): url_launcher, image_picker, firebase_core,
-// firebase_auth, cloud_firestore, firebase_storage
+// firebase_auth, cloud_firestore, firebase_storage, shared_preferences
 
 import 'dart:async';
 import 'dart:io' show File;
@@ -32,13 +32,17 @@ import 'package:flutter/foundation.dart'
         defaultTargetPlatform,
         kDebugMode,
         kIsWeb;
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as material show Text;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, SystemUiOverlayStyle;
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await loadSavedLanguage();
   try {
     runApp(FixMesterApp(repository: await createRepository()));
   } catch (e) {
@@ -194,6 +198,612 @@ FirebaseOptions? get currentFirebaseOptions {
       return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// NYELVEK (magyar, angol, német) ÉS SZÍNEK
+// ---------------------------------------------------------------------------
+//
+// A szövegek magyarul vannak a kódban. A kTranslations tábla minden magyar
+// szöveghez megadja az angol és a német változatot. Lent a Text widget magától
+// lefordítja a saját szövegét, ezért a legtöbb helyen nem kell semmit átírni.
+// Ahol nem Text widget kapja a szöveget (címke, súgószöveg, hibaüzenet), ott
+// a tr() hívás fordít, a beszúrt értékeket tartalmazó mondatoknál a trp().
+// Új szöveg: írd be magyarul a kódba, és vedd fel a kTranslations táblába is.
+// Új nyelv: vedd fel a kLanguages listába, és minden sorhoz adj hozzá egy elemet.
+
+const Color kInk = Color(0xFF2A1800);
+const Color kMuted = Color(0xFF5C564D);
+const Color kGreen = Color(0xFF1B7A43);
+const Color kOrangeDeep = Color(0xFF9A4B00);
+const Color kOrangeSoft = Color(0xFFFFE0B2);
+const Color kBorder = Color(0xFFE4E1E8);
+const Color kFieldBorder = Color(0xFFCFCAD3);
+const Color kPageBg = Color(0xFFF5F5F8);
+
+class AppLanguage {
+  final String code;
+  final String name;
+  const AppLanguage(this.code, this.name);
+}
+
+const List<AppLanguage> kLanguages = [
+  AppLanguage('hu', 'Magyar'),
+  AppLanguage('en', 'English'),
+  AppLanguage('de', 'Deutsch'),
+];
+
+/// A mostani nyelv kódja. A Text widgetek ezt figyelik, és maguktól frissülnek.
+final ValueNotifier<String> appLang = ValueNotifier<String>('hu');
+
+const String _kLangPrefKey = 'app_language';
+
+/// Indításkor: a korábban választott nyelv, különben a telefon nyelve (ha
+/// ismerjük), különben magyar.
+Future<void> loadSavedLanguage() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_kLangPrefKey);
+    if (saved != null && kLanguages.any((l) => l.code == saved)) {
+      appLang.value = saved;
+      return;
+    }
+  } catch (_) {
+    // Ha a mentett érték nem olvasható, megy tovább a telefon nyelvével.
+  }
+  final device = WidgetsBinding.instance.platformDispatcher.locale.languageCode;
+  if (kLanguages.any((l) => l.code == device)) appLang.value = device;
+}
+
+/// Nyelvváltás: azonnal érvényes, és megjegyzi a telefon.
+Future<void> setLanguage(String code) async {
+  appLang.value = code;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kLangPrefKey, code);
+  } catch (_) {
+    // A mentés nem létfontosságú.
+  }
+}
+
+final RegExp _districtPattern = RegExp(r'^([IVXL]+)\. kerület$');
+
+/// Lefordítja a magyar szöveget a mostani nyelvre. Ha nincs fordítás
+/// (például egy szakember neve), változatlanul visszaadja.
+String tr(String hu) {
+  final lang = appLang.value;
+  if (lang == 'hu') return hu;
+  final index = lang == 'de' ? 1 : 0;
+  final hit = kTranslations[hu];
+  if (hit != null) return hit[index];
+  if (hu.endsWith(' kerület')) {
+    final match = _districtPattern.firstMatch(hu);
+    if (match != null) {
+      return index == 1
+          ? 'Bezirk ${match.group(1)}'
+          : 'District ${match.group(1)}';
+    }
+  }
+  return hu;
+}
+
+/// Mint a tr(), de a {név} jelölők helyére beírja az értékeket.
+String trp(String hu, Map<String, Object> args) {
+  var s = tr(hu);
+  args.forEach((key, value) {
+    s = s.replaceAll('{$key}', '$value');
+  });
+  return s;
+}
+
+String proCountText(int n) {
+  switch (appLang.value) {
+    case 'en':
+      return n == 1 ? '1 professional' : '$n professionals';
+    case 'de':
+      return n == 1 ? '1 Fachkraft' : '$n Fachkräfte';
+    default:
+      return '$n szakember';
+  }
+}
+
+String districtsCountText(int n) {
+  switch (appLang.value) {
+    case 'en':
+      return n == 1 ? 'Works in 1 district' : 'Works in $n districts';
+    case 'de':
+      return n == 1 ? 'Tätig in 1 Bezirk' : 'Tätig in $n Bezirken';
+    default:
+      return '$n kerületben vállal munkát';
+  }
+}
+
+String reviewCountText(int n) {
+  switch (appLang.value) {
+    case 'en':
+      return n == 1 ? '(1 review)' : '($n reviews)';
+    case 'de':
+      return n == 1 ? '(1 Bewertung)' : '($n Bewertungen)';
+    default:
+      return '($n értékelés)';
+  }
+}
+
+/// A Flutter saját Text widgetjének helyettesítője: ugyanúgy használható, de a
+/// szövegét a tr() lefordítja, és nyelvváltáskor magától frissül.
+class Text extends StatelessWidget {
+  const Text(
+    this.data, {
+    super.key,
+    this.style,
+    this.strutStyle,
+    this.textAlign,
+    this.textDirection,
+    this.locale,
+    this.softWrap,
+    this.overflow,
+    this.textScaler,
+    this.maxLines,
+    this.semanticsLabel,
+    this.textWidthBasis,
+    this.textHeightBehavior,
+    this.selectionColor,
+  });
+
+  final String data;
+  final TextStyle? style;
+  final StrutStyle? strutStyle;
+  final TextAlign? textAlign;
+  final TextDirection? textDirection;
+  final Locale? locale;
+  final bool? softWrap;
+  final TextOverflow? overflow;
+  final TextScaler? textScaler;
+  final int? maxLines;
+  final String? semanticsLabel;
+  final TextWidthBasis? textWidthBasis;
+  final TextHeightBehavior? textHeightBehavior;
+  final Color? selectionColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, lang, child) => material.Text(
+        tr(data),
+        style: style,
+        strutStyle: strutStyle,
+        textAlign: textAlign,
+        textDirection: textDirection,
+        locale: locale,
+        softWrap: softWrap,
+        overflow: overflow,
+        textScaler: textScaler,
+        maxLines: maxLines,
+        semanticsLabel: semanticsLabel,
+        textWidthBasis: textWidthBasis,
+        textHeightBehavior: textHeightBehavior,
+        selectionColor: selectionColor,
+      ),
+    );
+  }
+}
+
+/// Magyar szöveg -> [angol, német]. Új szöveghez ide is vegyél fel egy sort.
+const Map<String, List<String>> kTranslations = {
+  'Törlés': ['Delete', 'Löschen'],
+  'Mégse': ['Cancel', 'Abbrechen'],
+  'Rendben': ['OK', 'OK'],
+  'Bezárás': ['Close', 'Schließen'],
+  'Küldés': ['Send', 'Senden'],
+  'Kimásolva': ['Copied', 'Kopiert'],
+  'Másolás': ['Copy', 'Kopieren'],
+  'Újrapróbálás': ['Try again', 'Erneut versuchen'],
+  'Nem sikerült tárcsázni': [
+    'Could not start the call',
+    'Anruf konnte nicht gestartet werden',
+  ],
+  'Hívd a számot kézzel:': [
+    'Please dial the number manually:',
+    'Bitte wähle die Nummer manuell:',
+  ],
+  'Megbízható szakemberek a te kerületedben': [
+    'Trusted tradespeople in your district',
+    'Zuverlässige Handwerker in deinem Bezirk',
+  ],
+  'Találj megbízható szakembert a kerületedben.': [
+    'Find a trusted tradesperson in your district.',
+    'Finde einen zuverlässigen Handwerker in deinem Bezirk.',
+  ],
+  'Nyelv módosítása': ['Change language', 'Sprache ändern'],
+  'Keresés név vagy szakma szerint': [
+    'Search by name or trade',
+    'Suche nach Name oder Beruf',
+  ],
+  'Szakma': ['Trade', 'Beruf'],
+  'Kerület': ['District', 'Bezirk'],
+  'Összes szakma': ['All trades', 'Alle Berufe'],
+  'Minden kerület': ['All districts', 'Alle Bezirke'],
+  'Elérhető szakemberek': ['Available professionals', 'Verfügbare Fachleute'],
+  'A szakemberek betöltése nem sikerült. Próbáld újra!': [
+    'Could not load the professionals. Please try again!',
+    'Die Fachleute konnten nicht geladen werden. Bitte versuche es erneut!',
+  ],
+  'Nincs a keresésnek megfelelő szakember.': [
+    'No professionals match your search.',
+    'Keine passenden Fachleute gefunden.',
+  ],
+  'Hívás': ['Call', 'Anrufen'],
+  'Profil': ['Profile', 'Profil'],
+  'A te profilod': ['Your profile', 'Dein Profil'],
+  'Új': ['New', 'Neu'],
+  'Béta verzió': ['Beta version', 'Beta-Version'],
+  'A profilod még nem töltődött be. Próbáld újra!': [
+    'Your profile has not loaded yet. Please try again!',
+    'Dein Profil wurde noch nicht geladen. Bitte versuche es erneut!',
+  ],
+  'Szakemberek': ['Professionals', 'Fachleute'],
+  'Belépés': ['Log in', 'Anmelden'],
+  'Regisztráció': ['Sign up', 'Registrieren'],
+  'Profilom': ['My profile', 'Mein Profil'],
+  'Kilépés': ['Log out', 'Abmelden'],
+  'Több': ['More', 'Mehr'],
+  'Sikeres belépés!': ['Logged in successfully!', 'Erfolgreich angemeldet!'],
+  'Kijelentkeztél.': ['You have logged out.', 'Du hast dich abgemeldet.'],
+  'Szakember sikeresen törölve!': [
+    'Professional deleted successfully!',
+    'Fachkraft erfolgreich gelöscht!',
+  ],
+  'Aktív előfizetés': ['Active subscription', 'Aktives Abonnement'],
+  'Érvényes eddig: {date}': ['Valid until {date}', 'Gültig bis {date}'],
+  'Ingyenes próbaidőszak: még {days} nap': [
+    'Free trial: {days} days left',
+    'Kostenlose Testphase: noch {days} Tage',
+  ],
+  'Lejár: {date}': ['Ends: {date}', 'Endet: {date}'],
+  'Utána havi {fee} Ft a díj.': [
+    'After that, the fee is {fee} HUF per month.',
+    'Danach beträgt die Gebühr {fee} Ft pro Monat.',
+  ],
+  'Lejárt próbaidő': ['Trial expired', 'Testphase abgelaufen'],
+  'A profilod most nem látszik a listában. A havi díj {fee} Ft.': [
+    'Your profile is currently hidden from the list. The monthly fee is {fee} HUF.',
+    'Dein Profil ist derzeit nicht in der Liste sichtbar. Die monatliche Gebühr beträgt {fee} Ft.',
+  ],
+  'Sikeres regisztráció!': [
+    'Registration successful!',
+    'Registrierung erfolgreich!',
+  ],
+  'A profilod elmentve, és be vagy jelentkezve.': [
+    'Your profile has been saved and you are logged in.',
+    'Dein Profil wurde gespeichert und du bist angemeldet.',
+  ],
+  'Küldtünk egy megerősítő e-mailt a megadott címre. Kattints a levélben lévő linkre (nézd meg a spam mappát is).':
+      [
+        'We sent a confirmation email to the address you gave. Click the link in the email (check your spam folder too).',
+        'Wir haben eine Bestätigungs-E-Mail an die angegebene Adresse gesendet. Klicke auf den Link in der E-Mail (schau auch im Spam-Ordner nach).',
+      ],
+  'Az első {days} nap ingyenes.': [
+    'The first {days} days are free.',
+    'Die ersten {days} Tage sind kostenlos.',
+  ],
+  'Legközelebb az alsó menü Belépés gombjával tudsz belépni az e-mail címeddel és a jelszavaddal. A profilodat belépve, a jelszavad megadásával törölheted.':
+      [
+        'Next time, log in with the Log in button in the bottom menu, using your email address and password. When logged in, you can delete your profile by entering your password.',
+        'Beim nächsten Mal meldest du dich mit der Schaltfläche Anmelden im unteren Menü mit deiner E-Mail-Adresse und deinem Passwort an. Angemeldet kannst du dein Profil löschen, indem du dein Passwort eingibst.',
+      ],
+  'A profilod elmentve.\n\nA SAJÁT TÖRLÉSI KÓDOD:': [
+    'Your profile has been saved.\n\nYOUR OWN DELETION CODE:',
+    'Dein Profil wurde gespeichert.\n\nDEIN EIGENER LÖSCHCODE:',
+  ],
+  'Őrizd meg, mert később csak ezzel tudod törölni a profilodat. Ezt a kódot később nem tudjuk újra megmutatni.':
+      [
+        'Keep it safe, because you can only delete your profile with it later. We cannot show this code again.',
+        'Bewahre ihn gut auf, denn nur damit kannst du dein Profil später löschen. Wir können diesen Code nicht erneut anzeigen.',
+      ],
+  'Kerületek: {list}': ['Districts: {list}', 'Bezirke: {list}'],
+  'Bemutatkozás': ['About me', 'Über mich'],
+  'Munkák képei': ['Photos of work', 'Fotos von Arbeiten'],
+  'Profil törlése': ['Delete profile', 'Profil löschen'],
+  'Ügyfelek értékelései': ['Customer reviews', 'Kundenbewertungen'],
+  'Értékelés': ['Rate', 'Bewerten'],
+  'Még nincs értékelés.': ['No reviews yet.', 'Noch keine Bewertungen.'],
+  'Telefonszám': ['Phone number', 'Telefonnummer'],
+  'Nincsenek feltöltött munkaképek.': [
+    'No work photos uploaded.',
+    'Keine Arbeitsfotos hochgeladen.',
+  ],
+  'Értékelés: {name}': ['Review: {name}', 'Bewertung: {name}'],
+  'Neved': ['Your name', 'Dein Name'],
+  'Csillagok:': ['Stars:', 'Sterne:'],
+  'Vélemény...': ['Your opinion...', 'Deine Meinung...'],
+  'Az értékelésre az ÁSZF szabályai vonatkoznak': [
+    'Reviews are subject to the Terms and Conditions',
+    'Für Bewertungen gelten die AGB',
+  ],
+  'Írd be a neved és a véleményed!': [
+    'Enter your name and your opinion!',
+    'Gib deinen Namen und deine Meinung ein!',
+  ],
+  'Profil törlése: {name}': [
+    'Delete profile: {name}',
+    'Profil löschen: {name}',
+  ],
+  'A profilod, a képeid és az értékeléseid véglegesen törlődnek. A megerősítéshez add meg a jelszavadat:':
+      [
+        'Your profile, your photos and your reviews will be permanently deleted. Enter your password to confirm:',
+        'Dein Profil, deine Fotos und deine Bewertungen werden endgültig gelöscht. Gib zur Bestätigung dein Passwort ein:',
+      ],
+  'Add meg a regisztrációkor kapott törlési kódot:': [
+    'Enter the deletion code you received at registration:',
+    'Gib den bei der Registrierung erhaltenen Löschcode ein:',
+  ],
+  'Jelszó': ['Password', 'Passwort'],
+  'Törlési kód (pl. FM-XXXXXXXX)': [
+    'Deletion code (e.g. FM-XXXXXXXX)',
+    'Löschcode (z. B. FM-XXXXXXXX)',
+  ],
+  'Csak a saját profilodat törölheted. Lépj be a fiókoddal!': [
+    'You can only delete your own profile. Log in with your account!',
+    'Du kannst nur dein eigenes Profil löschen. Melde dich mit deinem Konto an!',
+  ],
+  'Add meg a jelszavadat a törléshez.': [
+    'Enter your password to delete.',
+    'Gib zum Löschen dein Passwort ein.',
+  ],
+  'Hibás kód! Csak a saját profilodat törölheted.': [
+    'Wrong code! You can only delete your own profile.',
+    'Falscher Code! Du kannst nur dein eigenes Profil löschen.',
+  ],
+  'Szakember belépés': ['Professional log in', 'Anmeldung für Fachleute'],
+  'Ügyfelként nem kell belépned. Ez csak a regisztrált szakembereknek kell, a saját profil kezeléséhez.':
+      [
+        'Customers do not need to log in. This is only for registered professionals, to manage their own profile.',
+        'Als Kunde musst du dich nicht anmelden. Das ist nur für registrierte Fachleute, um ihr eigenes Profil zu verwalten.',
+      ],
+  'E-mail cím': ['Email address', 'E-Mail-Adresse'],
+  'Elfelejtett jelszó': ['Forgot password', 'Passwort vergessen'],
+  'Add meg a regisztrációkor használt e-mail címet.': [
+    'Enter the email address you used to register.',
+    'Gib die bei der Registrierung verwendete E-Mail-Adresse ein.',
+  ],
+  'Add meg a jelszavadat.': ['Enter your password.', 'Gib dein Passwort ein.'],
+  'Írd be fent az e-mail címedet, és utána kérj új jelszót.': [
+    'Enter your email address above, then request a new password.',
+    'Gib oben deine E-Mail-Adresse ein und fordere dann ein neues Passwort an.',
+  ],
+  'Ha ez az e-mail cím regisztrálva van, elküldtük a jelszó visszaállító levelet. Nézd meg a spam mappát is.':
+      [
+        'If this email address is registered, we have sent a password reset email. Check your spam folder too.',
+        'Wenn diese E-Mail-Adresse registriert ist, haben wir eine E-Mail zum Zurücksetzen des Passworts gesendet. Schau auch im Spam-Ordner nach.',
+      ],
+  'Új szakember regisztrációja': [
+    'Register as a professional',
+    'Als Fachkraft registrieren',
+  ],
+  'Név': ['Name', 'Name'],
+  'Szakma / Szolgáltatás': ['Trade / Service', 'Beruf / Dienstleistung'],
+  'Mely kerületekben vállalsz munkát?': [
+    'In which districts do you work?',
+    'In welchen Bezirken arbeitest du?',
+  ],
+  'E-mail cím (ezzel fogsz belépni)': [
+    'Email address (you will log in with this)',
+    'E-Mail-Adresse (damit meldest du dich an)',
+  ],
+  'Valódi E-mail cím': ['A real email address', 'Eine echte E-Mail-Adresse'],
+  'Jelszó (legalább 8 karakter)': [
+    'Password (at least 8 characters)',
+    'Passwort (mindestens 8 Zeichen)',
+  ],
+  'Jelszó még egyszer': ['Repeat password', 'Passwort wiederholen'],
+  'Rövid leírás': ['Short description', 'Kurzbeschreibung'],
+  'Elolvastam és elfogadom az ÁSZF-et és az adatvédelmi tájékoztatót. Tudomásul veszem, hogy a nevem, telefonszámom, képeim és a profilom adatai az appban nyilvánosan megjelennek.':
+      [
+        'I have read and accept the Terms and Conditions and the privacy notice. I understand that my name, phone number, photos and profile details will be publicly visible in the app.',
+        'Ich habe die AGB und die Datenschutzerklärung gelesen und akzeptiere sie. Mir ist bekannt, dass mein Name, meine Telefonnummer, meine Fotos und meine Profildaten in der App öffentlich sichtbar sind.',
+      ],
+  'ÁSZF és adatvédelmi tájékoztató megnyitása': [
+    'Open Terms and Conditions and privacy notice',
+    'AGB und Datenschutzerklärung öffnen',
+  ],
+  'Regisztráció elküldése': ['Submit registration', 'Registrierung absenden'],
+  'Profilkép kiválasztása (Galéria)': [
+    'Choose profile photo (Gallery)',
+    'Profilbild auswählen (Galerie)',
+  ],
+  'Munkák képei a galériából:': [
+    'Photos of your work from the gallery:',
+    'Fotos deiner Arbeiten aus der Galerie:',
+  ],
+  'Még nincs munkakép hozzáadva.': [
+    'No work photos added yet.',
+    'Noch keine Arbeitsfotos hinzugefügt.',
+  ],
+  'Munkakép hozzáadása ({n}/{max})': [
+    'Add work photo ({n}/{max})',
+    'Arbeitsfoto hinzufügen ({n}/{max})',
+  ],
+  'Nem sikerült megnyitni a galériát. Ellenőrizd az engedélyeket!': [
+    'Could not open the gallery. Check the permissions!',
+    'Die Galerie konnte nicht geöffnet werden. Prüfe die Berechtigungen!',
+  ],
+  'A profilkép feltöltése kötelező!': [
+    'A profile photo is required!',
+    'Ein Profilbild ist erforderlich!',
+  ],
+  'Add meg a teljes neved!': [
+    'Enter your full name!',
+    'Gib deinen vollständigen Namen ein!',
+  ],
+  'A név legfeljebb 80 karakter lehet!': [
+    'The name can be at most 80 characters!',
+    'Der Name darf höchstens 80 Zeichen lang sein!',
+  ],
+  'Érvénytelen telefonszám!': [
+    'Invalid phone number!',
+    'Ungültige Telefonnummer!',
+  ],
+  'Érvénytelen e-mail cím!': [
+    'Invalid email address!',
+    'Ungültige E-Mail-Adresse!',
+  ],
+  'Válassz ki legalább egy kerületet!': [
+    'Select at least one district!',
+    'Wähle mindestens einen Bezirk aus!',
+  ],
+  'A jelszó legalább 8 karakter legyen!': [
+    'The password must be at least 8 characters!',
+    'Das Passwort muss mindestens 8 Zeichen lang sein!',
+  ],
+  'A két jelszó nem egyezik!': [
+    'The two passwords do not match!',
+    'Die beiden Passwörter stimmen nicht überein!',
+  ],
+  'A regisztrációhoz el kell fogadnod az ÁSZF-et és az adatvédelmi tájékoztatót!':
+      [
+        'To register you must accept the Terms and Conditions and the privacy notice!',
+        'Für die Registrierung musst du die AGB und die Datenschutzerklärung akzeptieren!',
+      ],
+  'Jogi tudnivalók': ['Legal information', 'Rechtliches'],
+  'ÁSZF': ['Terms', 'AGB'],
+  'Adatvédelem': ['Privacy', 'Datenschutz'],
+  'Általános Szerződési Feltételek': [
+    'Terms and Conditions',
+    'Allgemeine Geschäftsbedingungen',
+  ],
+  'Adatvédelmi tájékoztató': ['Privacy notice', 'Datenschutzerklärung'],
+  'Verzió: {version}': ['Version: {version}', 'Version: {version}'],
+  'A jogi szövegek magyar nyelven érvényesek.': [
+    'The legal texts are valid in Hungarian.',
+    'Die Rechtstexte gelten in ungarischer Sprache.',
+  ],
+  'Gyakori kérdések': ['FAQ', 'Häufige Fragen'],
+  'Nyelv': ['Language', 'Sprache'],
+  'Általános szerződési feltételek': [
+    'General terms and conditions',
+    'Allgemeine Geschäftsbedingungen',
+  ],
+  'Hogyan kezeljük az adataidat': [
+    'How we handle your data',
+    'Wie wir deine Daten verarbeiten',
+  ],
+  'Kérdésed van?': ['Have a question?', 'Hast du eine Frage?'],
+  'Hívj minket, szívesen segítünk.': [
+    'Call us, we are happy to help.',
+    'Ruf uns an, wir helfen gern.',
+  ],
+  'Nem találtad a választ?': [
+    'Did not find the answer?',
+    'Keine Antwort gefunden?',
+  ],
+  'Nyelv kiválasztása': ['Choose language', 'Sprache wählen'],
+  'A szakemberek saját szövegei (név, bemutatkozás) azon a nyelven látszanak, amelyiken megadták. Az ÁSZF és az adatvédelmi tájékoztató magyarul érvényes.':
+      [
+        'Professionals\' own texts (name, introduction) appear in the language they were written in. The Terms and Conditions and the privacy notice are valid in Hungarian.',
+        'Die eigenen Texte der Fachleute (Name, Vorstellung) erscheinen in der Sprache, in der sie verfasst wurden. Die AGB und die Datenschutzerklärung gelten in ungarischer Sprache.',
+      ],
+  'Vízszerelő': ['Plumber', 'Installateur'],
+  'Villanyszerelő': ['Electrician', 'Elektriker'],
+  'Klímaszerelő': ['AC technician', 'Klimatechniker'],
+  'Fűtésszerelő': ['Heating engineer', 'Heizungsinstallateur'],
+  'Festő': ['Painter', 'Maler'],
+  'Burkoló': ['Tiler', 'Fliesenleger'],
+  'Asztalos': ['Carpenter', 'Tischler'],
+  'Duguláselhárító': ['Drain cleaner', 'Rohrreiniger'],
+  'Redőnyös': ['Shutter installer', 'Rollladenbauer'],
+  'Zár-, és biztonságtechnika': [
+    'Locks and security systems',
+    'Schloss- und Sicherheitstechnik',
+  ],
+  'Kertész / Fakivágás': ['Gardener / Tree felling', 'Gärtner / Baumfällung'],
+  'Kárpitos': ['Upholsterer', 'Polsterer'],
+  'Kőműves': ['Bricklayer', 'Maurer'],
+  'Takarító': ['Cleaner', 'Reinigungskraft'],
+  'Valami hiba történt, próbáld újra!': [
+    'Something went wrong, please try again!',
+    'Etwas ist schiefgelaufen, bitte versuche es erneut!',
+  ],
+  'A szakember már nem található.': [
+    'The professional could no longer be found.',
+    'Die Fachkraft wurde nicht mehr gefunden.',
+  ],
+  'A belépés csak az éles verzióban van.': [
+    'Login is only available in the live version.',
+    'Die Anmeldung gibt es nur in der Live-Version.',
+  ],
+  'Az értékelés 1 és 5 csillag között lehet.': [
+    'The rating must be between 1 and 5 stars.',
+    'Die Bewertung muss zwischen 1 und 5 Sternen liegen.',
+  ],
+  'Ezzel az e-mail címmel már regisztráltak.': [
+    'This email address is already registered.',
+    'Diese E-Mail-Adresse ist bereits registriert.',
+  ],
+  'Érvénytelen e-mail cím.': [
+    'Invalid email address.',
+    'Ungültige E-Mail-Adresse.',
+  ],
+  'A jelszó túl gyenge, válassz hosszabbat.': [
+    'The password is too weak, choose a longer one.',
+    'Das Passwort ist zu schwach, wähle ein längeres.',
+  ],
+  'Hibás e-mail cím vagy jelszó.': [
+    'Wrong email address or password.',
+    'Falsche E-Mail-Adresse oder falsches Passwort.',
+  ],
+  'Ez a fiók le van tiltva.': [
+    'This account has been disabled.',
+    'Dieses Konto ist gesperrt.',
+  ],
+  'Túl sok próbálkozás, várj egy kicsit, és próbáld újra.': [
+    'Too many attempts, wait a moment and try again.',
+    'Zu viele Versuche, warte einen Moment und versuche es erneut.',
+  ],
+  'Nincs internetkapcsolat.': [
+    'No internet connection.',
+    'Keine Internetverbindung.',
+  ],
+  'Biztonsági okból lépj be újra, és próbáld újra.': [
+    'For security reasons, log in again and retry.',
+    'Aus Sicherheitsgründen melde dich erneut an und versuche es noch einmal.',
+  ],
+  'Ez a belépési mód nincs bekapcsolva a Firebase-ben.': [
+    'This login method is not enabled in Firebase.',
+    'Diese Anmeldemethode ist in Firebase nicht aktiviert.',
+  ],
+  'Belépési hiba ({code}).': [
+    'Login error ({code}).',
+    'Anmeldefehler ({code}).',
+  ],
+  'Nincs jogosultságod ehhez a művelethez.': [
+    'You do not have permission for this action.',
+    'Du hast keine Berechtigung für diese Aktion.',
+  ],
+  'Nincs internetkapcsolat, próbáld újra.': [
+    'No internet connection, please try again.',
+    'Keine Internetverbindung, bitte versuche es erneut.',
+  ],
+  'A keresett adat nem található.': [
+    'The requested data was not found.',
+    'Die gesuchten Daten wurden nicht gefunden.',
+  ],
+  'Szerverhiba ({code}), próbáld újra.': [
+    'Server error ({code}), please try again.',
+    'Serverfehler ({code}), bitte versuche es erneut.',
+  ],
+  'A jelszó legalább 8 karakter legyen.': [
+    'The password must be at least 8 characters.',
+    'Das Passwort muss mindestens 8 Zeichen lang sein.',
+  ],
+  'A saját profilodat nem értékelheted.': [
+    'You cannot review your own profile.',
+    'Du kannst dein eigenes Profil nicht bewerten.',
+  ],
+  'Ezt a szakembert már értékelted.': [
+    'You have already reviewed this professional.',
+    'Du hast diese Fachkraft bereits bewertet.',
+  ],
+};
 
 // ---------------------------------------------------------------------------
 // 2. MODELLEK
@@ -663,7 +1273,7 @@ class FirebaseExpertRepository implements ExpertRepository {
       case 'operation-not-allowed':
         return 'Ez a belépési mód nincs bekapcsolva a Firebase-ben.';
       default:
-        return 'Belépési hiba (${e.code}).';
+        return trp('Belépési hiba ({code}).', {'code': e.code});
     }
   }
 
@@ -680,7 +1290,7 @@ class FirebaseExpertRepository implements ExpertRepository {
       case 'object-not-found':
         return 'A keresett adat nem található.';
       default:
-        return 'Szerverhiba (${e.code}), próbáld újra.';
+        return trp('Szerverhiba ({code}), próbáld újra.', {'code': e.code});
     }
   }
 
@@ -1117,14 +1727,8 @@ Future<bool> confirmDialog(
 }
 
 /// Tárcsázó megnyitása. Ha nem sikerül, kiírja a számot, hogy kézzel is hívható legyen.
-Future<void> callExpert(
-  BuildContext context,
-  ExpertRepository repo,
-  Expert expert,
-) async {
-  unawaited(repo.trackCall(expert.id).catchError((_) {}));
-
-  final number = expert.phone.replaceAll(RegExp(r'[^\d+]'), '');
+Future<void> dialNumber(BuildContext context, String phone) async {
+  final number = phone.replaceAll(RegExp(r'[^\d+]'), '');
   var launched = false;
   try {
     launched = await launchUrl(Uri(scheme: 'tel', path: number));
@@ -1137,7 +1741,7 @@ Future<void> callExpert(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Nem sikerült tárcsázni'),
-        content: SelectableText('Hívd a számot kézzel: ${expert.phone}'),
+        content: SelectableText('${tr('Hívd a számot kézzel:')} $phone'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -1147,6 +1751,16 @@ Future<void> callExpert(
       ),
     );
   }
+}
+
+/// Szakember hívása (a hívás számlálásával együtt).
+Future<void> callExpert(
+  BuildContext context,
+  ExpertRepository repo,
+  Expert expert,
+) async {
+  unawaited(repo.trackCall(expert.id).catchError((_) {}));
+  await dialNumber(context, expert.phone);
 }
 
 /// Teljes képernyős képnézegető: lapozható, két ujjal nagyítható.
@@ -1365,18 +1979,44 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   void initState() {
     super.initState();
     repo.loggedInExpertId.addListener(_onAuthChange);
+    appLang.addListener(_onLanguageChange);
     _load();
   }
 
   @override
   void dispose() {
     repo.loggedInExpertId.removeListener(_onAuthChange);
+    appLang.removeListener(_onLanguageChange);
     _searchController.dispose();
     super.dispose();
   }
 
   void _onAuthChange() {
     if (mounted) setState(() {});
+  }
+
+  /// Nyelvváltáskor újraépül a főoldal, hogy a címkék és súgószövegek is
+  /// átváltsanak.
+  void _onLanguageChange() {
+    if (mounted) setState(() {});
+  }
+
+  void _openMore() {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const MoreScreen()));
+  }
+
+  Future<void> _openProfile() async {
+    final myId = repo.loggedInExpertId.value;
+    final mine = _experts.where((e) => e.id == myId);
+    if (mine.isEmpty) {
+      showMessage(
+        context,
+        tr('A profilod még nem töltődött be. Próbáld újra!'),
+      );
+      return;
+    }
+    await _openDetail(mine.first);
   }
 
   Future<void> _openLogin() async {
@@ -1452,6 +2092,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     final result = await showModalBottomSheet<RegistrationResult>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: _sheetShape,
       builder: (_) => RegistrationSheet(
@@ -1472,20 +2113,20 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
 
   Future<void> _showRegistered(bool verificationSent) {
     final String verifyText = verificationSent
-        ? 'Küldtünk egy megerősítő e-mailt a megadott címre. Kattints a '
-              'levélben lévő linkre (nézd meg a spam mappát is).\n\n'
+        ? '${tr('Küldtünk egy megerősítő e-mailt a megadott címre. Kattints a '
+          'levélben lévő linkre (nézd meg a spam mappát is).')}\n\n'
         : '';
     return showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Sikeres regisztráció!'),
         content: Text(
-          'A profilod elmentve, és be vagy jelentkezve.\n\n'
+          '${tr('A profilod elmentve, és be vagy jelentkezve.')}\n\n'
           '$verifyText'
-          'Az első $kTrialDays nap ingyenes.\n\n'
-          'Legközelebb a jobb felső belépés gombbal tudsz belépni az e-mail '
-          'címeddel és a jelszavaddal. A profilodat belépve, a jelszavad '
-          'megadásával törölheted.',
+          '${trp('Az első {days} nap ingyenes.', {'days': kTrialDays})}\n\n'
+          '${tr('Legközelebb az alsó menü Belépés gombjával tudsz belépni az '
+          'e-mail címeddel és a jelszavaddal. A profilodat belépve, a '
+          'jelszavad megadásával törölheted.')}',
         ),
         actions: [
           ElevatedButton(
@@ -1558,6 +2199,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     final deleted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: _sheetShape,
       builder: (_) => ExpertDetailSheet(expert: expert, repository: repo),
@@ -1573,6 +2215,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: _sheetShape,
       builder: (_) => AdminRegistrationsSheet(repository: repo),
@@ -1584,116 +2227,159 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   Widget build(BuildContext context) {
     final filtered = _filtered;
     final isAdmin = repo.isAdmin;
+    final loggedIn = repo.loggedInExpertId.value != null;
+
+    // Alsó menü: mindig látszik, hogy hol van a belépés és a regisztráció.
+    final items = <_NavItem>[
+      _NavItem(Icons.groups_outlined, Icons.groups, 'Szakemberek', () {}),
+      if (repo.supportsLogin && !loggedIn)
+        _NavItem(Icons.login, Icons.login, 'Belépés', _openLogin),
+      if (repo.supportsLogin && loggedIn)
+        _NavItem(Icons.person_outline, Icons.person, 'Profilom', _openProfile),
+      if (!loggedIn)
+        _NavItem(
+          Icons.person_add_alt_1_outlined,
+          Icons.person_add_alt_1,
+          'Regisztráció',
+          _openRegistration,
+        ),
+      if (repo.supportsLogin && loggedIn)
+        _NavItem(Icons.logout, Icons.logout, 'Kilépés', _signOut),
+      _NavItem(Icons.more_horiz, Icons.more_horiz, 'Több', _openMore),
+    ];
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: isAdmin ? Colors.red.shade800 : Colors.orange,
-        title: Row(
+      backgroundColor: kPageBg,
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: isAdmin ? Brightness.light : Brightness.dark,
+          statusBarBrightness: isAdmin ? Brightness.dark : Brightness.light,
+        ),
+        child: Column(
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                isAdmin ? 'ADMIN' : 'FM',
-                style: TextStyle(
-                  color: isAdmin ? Colors.red.shade800 : Colors.orange,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              isAdmin ? 'FixMester [ADMIN]' : 'FixMester',
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Text(
-                'Béta',
-                style: TextStyle(color: Colors.white, fontSize: 12),
+            _buildHeader(isAdmin),
+            _buildMembershipBanner(),
+            _buildFilters(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      isAdmin
+                          ? 'Szakemberek kezelése (Admin)'
+                          : 'Elérhető szakemberek',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                        color: isAdmin ? Colors.red.shade800 : Colors.black,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    proCountText(filtered.length),
+                    style: const TextStyle(color: kMuted, fontSize: 14),
+                  ),
+                ],
               ),
             ),
+            Expanded(child: _buildList(filtered)),
           ],
         ),
-        actions: [
-          if (isAdmin)
-            IconButton(
-              icon: const Icon(Icons.list_alt, color: Colors.white),
-              tooltip: 'Regisztráltak megtekintése',
-              onPressed: _openAdminSheet,
-            ),
-          if (repo.supportsLogin)
-            repo.loggedInExpertId.value == null
-                ? IconButton(
-                    icon: const Icon(Icons.login, color: Colors.white),
-                    tooltip: 'Szakember belépés',
-                    onPressed: _openLogin,
-                  )
-                : IconButton(
-                    icon: const Icon(Icons.logout, color: Colors.white),
-                    tooltip: 'Kijelentkezés',
-                    onPressed: _signOut,
-                  ),
-          IconButton(
-            icon: const Icon(Icons.description_outlined, color: Colors.white),
-            tooltip: 'ÁSZF és adatvédelem',
-            onPressed: () => openLegalScreen(context),
-          ),
-        ],
       ),
-      // Nagy, felirattal ellátott lebegő gomb, hogy mindenki megtalálja.
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: Colors.orange,
-        foregroundColor: Colors.white,
-        onPressed: _openRegistration,
-        icon: const Icon(Icons.person_add),
-        label: const Text(
-          'Új szakember regisztrálása',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-      ),
-      body: Column(
-        children: [
-          _buildMembershipBanner(),
-          _buildFilters(),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      // Billentyűzet nyitásakor (keresés) az alsó menü eltűnik, hogy ne foglaljon helyet.
+      bottomNavigationBar: MediaQuery.of(context).viewInsets.bottom > 0
+          ? null
+          : Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  isAdmin
-                      ? 'Szakemberek kezelése (Admin)'
-                      : 'Elérhető Szakemberek',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: isAdmin ? Colors.red.shade800 : Colors.black,
-                  ),
-                ),
-                Text(
-                  '${filtered.length} szaki',
-                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                const Divider(height: 1, color: kBorder),
+                NavigationBar(
+                  height: 72,
+                  backgroundColor: Colors.white,
+                  surfaceTintColor: Colors.transparent,
+                  indicatorColor: kOrangeSoft,
+                  selectedIndex: 0,
+                  onDestinationSelected: (i) => items[i].onTap(),
+                  destinations: [
+                    for (final item in items)
+                      NavigationDestination(
+                        icon: Icon(item.icon),
+                        selectedIcon: Icon(item.selectedIcon),
+                        label: tr(item.label),
+                      ),
+                  ],
                 ),
               ],
             ),
+    );
+  }
+
+  /// Narancs fejléc: logó, név, nyelvváltó gomb és egy rövid ismertető.
+  Widget _buildHeader(bool isAdmin) {
+    final bg = isAdmin ? Colors.red.shade800 : Colors.orange;
+    final fg = isAdmin ? Colors.white : kInk;
+    return Container(
+      width: double.infinity,
+      color: bg,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isAdmin ? 'ADMIN' : 'FM',
+                      style: TextStyle(
+                        color: isAdmin ? Colors.red.shade800 : Colors.orange,
+                        fontWeight: FontWeight.bold,
+                        fontSize: isAdmin ? 9 : 18,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      isAdmin ? 'FixMester [ADMIN]' : 'FixMester',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 22,
+                      ),
+                    ),
+                  ),
+                  if (isAdmin)
+                    IconButton(
+                      icon: Icon(Icons.list_alt, color: fg),
+                      tooltip: 'Regisztráltak megtekintése',
+                      onPressed: _openAdminSheet,
+                    ),
+                  _LanguageButton(color: fg),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Találj megbízható szakembert a kerületedben.',
+                style: TextStyle(color: fg, fontSize: 15),
+              ),
+            ],
           ),
-          Expanded(child: _buildList(filtered)),
-        ],
+        ),
       ),
     );
   }
@@ -1708,102 +2394,167 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     final me = mine.first;
     final now = DateTime.now();
 
-    String? text;
+    String? title;
+    var subtitle = '';
     var color = Colors.orange;
     if (me.isPaidAt(now)) {
-      text = 'Az előfizetésed érvényes eddig: ${formatDate(me.paidUntil!)}.';
+      title = tr('Aktív előfizetés');
+      subtitle = trp('Érvényes eddig: {date}', {
+        'date': formatDate(me.paidUntil!),
+      });
       color = Colors.green;
     } else {
       final trialEnd = me.trialEnds;
       if (trialEnd != null && now.isBefore(trialEnd)) {
         final days = trialEnd.difference(now).inDays + 1;
-        text =
-            'Az ingyenes próbaidőd ${formatDate(trialEnd)}-ig tart '
-            '(még $days nap).'
-            '${kEnforcePayment ? ' Utána havi $kMonthlyFeeHuf Ft a díj.' : ''}';
+        title = trp('Ingyenes próbaidőszak: még {days} nap', {'days': days});
+        subtitle = trp('Lejár: {date}', {'date': formatDate(trialEnd)});
+        if (kEnforcePayment) {
+          subtitle +=
+              ' ${trp('Utána havi {fee} Ft a díj.', {'fee': kMonthlyFeeHuf})}';
+        }
       } else if (kEnforcePayment) {
-        text =
-            'A próbaidőd lejárt, ezért a profilod most nem látszik a '
-            'listában. A havi díj $kMonthlyFeeHuf Ft.';
+        title = tr('Lejárt próbaidő');
+        subtitle = trp(
+          'A profilod most nem látszik a listában. A havi díj {fee} Ft.',
+          {'fee': kMonthlyFeeHuf},
+        );
         color = Colors.red;
       }
     }
-    if (text == null) return const SizedBox.shrink();
+    if (title == null) return const SizedBox.shrink();
 
-    return Container(
-      width: double.infinity,
-      color: color.shade50,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
-          color: color.shade800,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: color.shade50,
+          border: Border.all(color: color.shade200),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.schedule, color: color.shade900),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: color.shade900,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: 13, color: color.shade900),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildFilters() {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      color: Colors.white,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Column(
         children: [
           TextField(
             controller: _searchController,
             onChanged: (val) => setState(() => _query = val),
             decoration: InputDecoration(
-              hintText: 'Keresés név vagy szakma szerint...',
-              prefixIcon: const Icon(Icons.search, color: Colors.grey),
+              hintText: tr('Keresés név vagy szakma szerint'),
+              hintStyle: const TextStyle(color: kMuted),
+              prefixIcon: const Icon(Icons.search, color: kMuted),
               filled: true,
-              fillColor: const Color(0xFFF8FAFC),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
-              ),
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(vertical: 16),
+              border: _outline(kFieldBorder),
+              enabledBorder: _outline(kFieldBorder),
+              focusedBorder: _outline(kInk, 1.5),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
-                child: DropdownButton<String>(
+                child: _filterField(
+                  label: 'Szakma',
                   value: _selectedProf,
-                  isExpanded: true,
-                  items: [kAllProfessions, ...kProfessions]
-                      .map(
-                        (p) => DropdownMenuItem(
-                          value: p,
-                          child: Text(p, style: const TextStyle(fontSize: 12)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (val) =>
-                      setState(() => _selectedProf = val ?? kAllProfessions),
+                  values: [kAllProfessions, ...kProfessions],
+                  onChanged: (v) => setState(() => _selectedProf = v),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
               Expanded(
-                child: DropdownButton<String>(
+                child: _filterField(
+                  label: 'Kerület',
                   value: _selectedDist,
-                  isExpanded: true,
-                  items: [kAllDistricts, ...kDistricts]
-                      .map(
-                        (d) => DropdownMenuItem(
-                          value: d,
-                          child: Text(d, style: const TextStyle(fontSize: 12)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (val) =>
-                      setState(() => _selectedDist = val ?? kAllDistricts),
+                  values: [kAllDistricts, ...kDistricts],
+                  onChanged: (v) => setState(() => _selectedDist = v),
                 ),
               ),
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  OutlineInputBorder _outline(Color color, [double width = 1]) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide(color: color, width: width),
+    );
+  }
+
+  /// Címkés legördülő mező (szakma vagy kerület szűrő).
+  Widget _filterField({
+    required String label,
+    required String value,
+    required List<String> values,
+    required ValueChanged<String> onChanged,
+  }) {
+    return InputDecorator(
+      isEmpty: false,
+      decoration: InputDecoration(
+        labelText: tr(label),
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        filled: true,
+        fillColor: Colors.white,
+        contentPadding: const EdgeInsets.fromLTRB(12, 10, 4, 2),
+        border: _outline(kFieldBorder),
+        enabledBorder: _outline(kFieldBorder),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: value,
+          isExpanded: true,
+          icon: const Icon(Icons.expand_more),
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: Colors.black87,
+          ),
+          items: [
+            for (final v in values)
+              DropdownMenuItem<String>(
+                value: v,
+                child: Text(v, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
       ),
     );
   }
@@ -1848,18 +2599,101 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
             )
           : ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
-              // Alul hely marad a lebegő gombnak.
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-              itemCount: filtered.length,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              itemCount: filtered.length + 1,
               itemBuilder: (context, index) {
+                if (index == filtered.length) return _buildFooter();
                 final item = filtered[index];
                 return ExpertCard(
                   expert: item,
+                  isMine: item.id == repo.loggedInExpertId.value,
                   onCall: () => callExpert(context, repo, item),
                   onOpen: () => _openDetail(item),
                 );
               },
             ),
+    );
+  }
+
+  /// A lista alján: jogi szövegek és a béta jelzés.
+  Widget _buildFooter() {
+    const linkStyle = TextStyle(fontSize: 12.5, color: kMuted);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TextButton(
+            onPressed: () => openLegalScreen(context),
+            child: const Text('ÁSZF', style: linkStyle),
+          ),
+          const Text('·', style: linkStyle),
+          TextButton(
+            onPressed: () => openLegalScreen(context, tab: 1),
+            child: const Text('Adatvédelem', style: linkStyle),
+          ),
+          const Text('·', style: linkStyle),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Text('Béta verzió', style: linkStyle),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Egy elem az alsó menüben.
+class _NavItem {
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _NavItem(this.icon, this.selectedIcon, this.label, this.onTap);
+}
+
+/// A fejléc nyelvváltó gombja: földgömb, a nyelv kódja és egy nyíl.
+class _LanguageButton extends StatelessWidget {
+  final Color color;
+
+  const _LanguageButton({required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, lang, child) => Tooltip(
+        message: tr('Nyelv módosítása'),
+        child: Material(
+          color: Colors.white.withAlpha(77),
+          shape: StadiumBorder(side: BorderSide(color: color, width: 1.5)),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: () => showLanguageSheet(context),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.language, size: 18, color: color),
+                  const SizedBox(width: 6),
+                  Text(
+                    lang.toUpperCase(),
+                    style: TextStyle(
+                      color: color,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  Icon(Icons.expand_more, size: 18, color: color),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1868,12 +2702,14 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
 
 class ExpertCard extends StatelessWidget {
   final Expert expert;
+  final bool isMine;
   final VoidCallback onCall;
   final VoidCallback onOpen;
 
   const ExpertCard({
     super.key,
     required this.expert,
+    this.isMine = false,
     required this.onCall,
     required this.onOpen,
   });
@@ -1883,117 +2719,166 @@ class ExpertCard extends StatelessWidget {
     final count = expert.reviewCount;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
       elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: isMine ? Colors.orange : kBorder,
+          width: isMine ? 2 : 1,
+        ),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
+        padding: const EdgeInsets.all(16),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ExpertAvatar(path: expert.avatar, radius: 30),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ExpertAvatar(path: expert.avatar, radius: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          expert.name,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              expert.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 17,
+                              ),
+                            ),
                           ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        expert.dists.isNotEmpty ? expert.dists.first : '',
-                        style: const TextStyle(
-                          color: Colors.orange,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    expert.prof,
-                    style: const TextStyle(color: Colors.grey, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.location_pin,
-                        size: 14,
-                        color: Colors.red,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '${expert.dists.length} kerületben vállal munkát',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      const Icon(Icons.star, size: 14, color: Colors.amber),
-                      const SizedBox(width: 4),
-                      Text(
-                        '${expert.ratingText} ($count)',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton.icon(
-                        onPressed: onCall,
-                        icon: const Icon(
-                          Icons.phone,
-                          size: 14,
-                          color: Colors.green,
-                        ),
-                        label: const Text(
-                          'Hívás',
-                          style: TextStyle(color: Colors.green, fontSize: 12),
-                        ),
-                      ),
-                      ElevatedButton.icon(
-                        onPressed: onOpen,
-                        icon: const Icon(
-                          Icons.visibility,
-                          size: 14,
-                          color: Colors.white,
-                        ),
-                        label: const Text(
-                          'Profil megtekintése',
-                          style: TextStyle(color: Colors.white, fontSize: 12),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
+                          const SizedBox(width: 8),
+                          Text(
+                            expert.dists.isNotEmpty ? expert.dists.first : '',
+                            style: const TextStyle(
+                              color: kOrangeDeep,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
-                        ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              expert.prof,
+                              style: const TextStyle(
+                                color: kMuted,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          if (isMine) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: kOrangeSoft,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                'A te profilod',
+                                style: TextStyle(
+                                  color: kInk,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.location_pin,
+                            size: 15,
+                            color: Colors.red,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              districtsCountText(expert.dists.length),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: kMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(Icons.star, size: 16, color: Colors.amber),
+                          const SizedBox(width: 4),
+                          Text(
+                            '${tr(expert.ratingText)} ($count)',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
-              ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onCall,
+                    icon: const Icon(Icons.phone, size: 18),
+                    label: const Text('Hívás'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kGreen,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(44),
+                      textStyle: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onOpen,
+                    icon: const Icon(Icons.visibility_outlined, size: 18),
+                    label: const Text('Profil'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kInk,
+                      side: const BorderSide(color: kInk, width: 1.5),
+                      minimumSize: const Size.fromHeight(44),
+                      textStyle: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -2129,7 +3014,9 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Kerületek: ${e.dists.join(", ")}',
+                          trp('Kerületek: {list}', {
+                            'list': e.dists.map(tr).join(', '),
+                          }),
                           style: const TextStyle(
                             color: Colors.grey,
                             fontSize: 12,
@@ -2153,7 +3040,7 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                     ),
                   ),
                   Text(
-                    ' (${e.reviewCount} értékelés)',
+                    ' ${reviewCountText(e.reviewCount)}',
                     style: const TextStyle(color: Colors.grey, fontSize: 13),
                   ),
                 ],
@@ -2188,7 +3075,7 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                       size: 16,
                     ),
                     label: const Text(
-                      'Saját feltöltés törlése',
+                      'Profil törlése',
                       style: TextStyle(color: Colors.red),
                     ),
                     style: OutlinedButton.styleFrom(
@@ -2457,7 +3344,7 @@ class _AddReviewDialogState extends State<AddReviewDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('Értékelés: ${widget.expertName}'),
+      title: Text(trp('Értékelés: {name}', {'name': widget.expertName})),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2467,7 +3354,7 @@ class _AddReviewDialogState extends State<AddReviewDialog> {
               controller: _nameC,
               enabled: !_busy,
               maxLength: 40,
-              decoration: const InputDecoration(labelText: 'Neved'),
+              decoration: InputDecoration(labelText: tr('Neved')),
             ),
             const Text(
               'Csillagok:',
@@ -2499,7 +3386,7 @@ class _AddReviewDialogState extends State<AddReviewDialog> {
               enabled: !_busy,
               maxLines: 3,
               maxLength: 500,
-              decoration: const InputDecoration(labelText: 'Vélemény...'),
+              decoration: InputDecoration(labelText: tr('Vélemény...')),
             ),
             Align(
               alignment: Alignment.centerLeft,
@@ -2606,7 +3493,7 @@ class _DeleteExpertDialogState extends State<DeleteExpertDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('Profil törlése: ${widget.expertName}'),
+      title: Text(trp('Profil törlése: {name}', {'name': widget.expertName})),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2630,9 +3517,11 @@ class _DeleteExpertDialogState extends State<DeleteExpertDialog> {
                   ? TextCapitalization.none
                   : TextCapitalization.characters,
               decoration: InputDecoration(
-                labelText: widget.usesPassword
-                    ? 'Jelszó'
-                    : 'Törlési kód (pl. FM-XXXXXXXX)',
+                labelText: tr(
+                  widget.usesPassword
+                      ? 'Jelszó'
+                      : 'Törlési kód (pl. FM-XXXXXXXX)',
+                ),
                 errorText: _error,
               ),
             )
@@ -2781,7 +3670,7 @@ class _LoginDialogState extends State<LoginDialog> {
               enabled: !_busy,
               keyboardType: TextInputType.emailAddress,
               autocorrect: false,
-              decoration: const InputDecoration(labelText: 'E-mail cím'),
+              decoration: InputDecoration(labelText: tr('E-mail cím')),
             ),
             TextField(
               controller: _passC,
@@ -2790,7 +3679,7 @@ class _LoginDialogState extends State<LoginDialog> {
               autocorrect: false,
               enableSuggestions: false,
               onSubmitted: (_) => _busy ? null : _signIn(),
-              decoration: const InputDecoration(labelText: 'Jelszó'),
+              decoration: InputDecoration(labelText: tr('Jelszó')),
             ),
             Align(
               alignment: Alignment.centerLeft,
@@ -2914,10 +3803,10 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
   }
 
   String? _validate() {
-    if (_avatarPath == null) return 'A profilkép feltöltése kötelező!';
-    if (_nameC.text.trim().length < 3) return 'Add meg a teljes neved!';
+    if (_avatarPath == null) return tr('A profilkép feltöltése kötelező!');
+    if (_nameC.text.trim().length < 3) return tr('Add meg a teljes neved!');
     if (_nameC.text.trim().length > 80) {
-      return 'A név legfeljebb 80 karakter lehet!';
+      return tr('A név legfeljebb 80 karakter lehet!');
     }
 
     final phone = _phoneC.text.trim();
@@ -2925,25 +3814,27 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
     if (!RegExp(r'^\+?[\d\s/()-]+$').hasMatch(phone) ||
         digits.length < 9 ||
         digits.length > 15) {
-      return 'Érvénytelen telefonszám!';
+      return tr('Érvénytelen telefonszám!');
     }
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_emailC.text.trim())) {
-      return 'Érvénytelen e-mail cím!';
+      return tr('Érvénytelen e-mail cím!');
     }
     if (_selectedDists.isEmpty) {
-      return 'Válassz ki legalább egy kerületet!';
+      return tr('Válassz ki legalább egy kerületet!');
     }
     if (widget.requirePassword) {
       if (_passC.text.length < 8) {
-        return 'A jelszó legalább 8 karakter legyen!';
+        return tr('A jelszó legalább 8 karakter legyen!');
       }
       if (_passC.text != _pass2C.text) {
-        return 'A két jelszó nem egyezik!';
+        return tr('A két jelszó nem egyezik!');
       }
     }
     if (!_acceptedLegal) {
-      return 'A regisztrációhoz el kell fogadnod az ÁSZF-et és az '
-          'adatvédelmi tájékoztatót!';
+      return tr(
+        'A regisztrációhoz el kell fogadnod az ÁSZF-et és az '
+        'adatvédelmi tájékoztatót!',
+      );
     }
     return null;
   }
@@ -2998,11 +3889,22 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Új szakember regisztrációja',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Új szakember regisztrációja',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: tr('Bezárás'),
+                  onPressed: _busy ? null : () => Navigator.pop(context),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 4),
             _avatarPicker(),
             const SizedBox(height: 12),
             _workPhotoPicker(),
@@ -3011,7 +3913,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               controller: _nameC,
               enabled: !_busy,
               textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Név'),
+              decoration: InputDecoration(labelText: tr('Név')),
             ),
             DropdownButtonFormField<String>(
               value: _prof,
@@ -3021,8 +3923,8 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               onChanged: _busy
                   ? null
                   : (val) => setState(() => _prof = val ?? _prof),
-              decoration: const InputDecoration(
-                labelText: 'Szakma / Szolgáltatás',
+              decoration: InputDecoration(
+                labelText: tr('Szakma / Szolgáltatás'),
               ),
             ),
             const SizedBox(height: 12),
@@ -3065,16 +3967,18 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               controller: _phoneC,
               enabled: !_busy,
               keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Telefonszám'),
+              decoration: InputDecoration(labelText: tr('Telefonszám')),
             ),
             TextField(
               controller: _emailC,
               enabled: !_busy,
               keyboardType: TextInputType.emailAddress,
               decoration: InputDecoration(
-                labelText: widget.requirePassword
-                    ? 'E-mail cím (ezzel fogsz belépni)'
-                    : 'Valódi E-mail cím',
+                labelText: tr(
+                  widget.requirePassword
+                      ? 'E-mail cím (ezzel fogsz belépni)'
+                      : 'Valódi E-mail cím',
+                ),
               ),
             ),
             if (widget.requirePassword) ...[
@@ -3084,8 +3988,8 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
                 obscureText: true,
                 autocorrect: false,
                 enableSuggestions: false,
-                decoration: const InputDecoration(
-                  labelText: 'Jelszó (legalább 8 karakter)',
+                decoration: InputDecoration(
+                  labelText: tr('Jelszó (legalább 8 karakter)'),
                 ),
               ),
               TextField(
@@ -3094,8 +3998,8 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
                 obscureText: true,
                 autocorrect: false,
                 enableSuggestions: false,
-                decoration: const InputDecoration(
-                  labelText: 'Jelszó még egyszer',
+                decoration: InputDecoration(
+                  labelText: tr('Jelszó még egyszer'),
                 ),
               ),
             ],
@@ -3104,7 +4008,7 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               enabled: !_busy,
               maxLength: 300,
               maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Rövid leírás'),
+              decoration: InputDecoration(labelText: tr('Rövid leírás')),
             ),
             const SizedBox(height: 8),
             CheckboxListTile(
@@ -3277,7 +4181,10 @@ class _RegistrationSheetState extends State<RegistrationSheet> {
               color: Colors.orange,
             ),
             label: Text(
-              'Munkakép hozzáadása (${_workPhotos.length}/$kMaxWorkPhotos)',
+              trp('Munkakép hozzáadása ({n}/{max})', {
+                'n': _workPhotos.length,
+                'max': kMaxWorkPhotos,
+              }),
               style: const TextStyle(color: Colors.orange),
             ),
             style: OutlinedButton.styleFrom(
@@ -3434,9 +4341,10 @@ class LegalSection {
   const LegalSection(this.title, this.body);
 }
 
-void openLegalScreen(BuildContext context) {
-  Navigator.of(context)
-      .push(MaterialPageRoute<void>(builder: (_) => const LegalScreen()));
+void openLegalScreen(BuildContext context, {int tab = 0}) {
+  Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => LegalScreen(initialTab: tab)));
 }
 
 final List<LegalSection> kTermsSections = [
@@ -3639,24 +4547,27 @@ final List<LegalSection> kPrivacySections = [
 ];
 
 class LegalScreen extends StatelessWidget {
-  const LegalScreen({super.key});
+  final int initialTab;
+
+  const LegalScreen({super.key, this.initialTab = 0});
 
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
       length: 2,
+      initialIndex: initialTab,
       child: Scaffold(
         appBar: AppBar(
           backgroundColor: Colors.orange,
-          foregroundColor: Colors.white,
+          foregroundColor: kInk,
           title: const Text('Jogi tudnivalók'),
           bottom: const TabBar(
-            indicatorColor: Colors.white,
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white70,
+            indicatorColor: kInk,
+            labelColor: kInk,
+            unselectedLabelColor: Color(0xB32A1800),
             tabs: [
-              Tab(text: 'ÁSZF'),
-              Tab(text: 'Adatvédelem'),
+              Tab(child: Text('ÁSZF')),
+              Tab(child: Text('Adatvédelem')),
             ],
           ),
         ),
@@ -3712,9 +4623,16 @@ class _LegalPage extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          'Verzió: $kLegalVersion',
+          trp('Verzió: {version}', {'version': kLegalVersion}),
           style: const TextStyle(color: Colors.grey, fontSize: 12),
         ),
+        if (appLang.value != 'hu') ...[
+          const SizedBox(height: 8),
+          const Text(
+            'A jogi szövegek magyar nyelven érvényesek.',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+        ],
         const SizedBox(height: 16),
         for (var i = 0; i < sections.length; i++) ...[
           Text(
@@ -3729,6 +4647,599 @@ class _LegalPage extends StatelessWidget {
           const SizedBox(height: 18),
         ],
       ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. TÖBB MENÜ, GYAKORI KÉRDÉSEK, NYELVVÁLASZTÓ
+// ---------------------------------------------------------------------------
+
+/// Az ügyfélszolgálat telefonszáma (hívható), és ugyanez olvashatóan.
+const String kSupportPhone = '+36301585704';
+const String kSupportPhoneDisplay = '+36 30 158 5704';
+
+/// A nyelvválasztó lap. A fejlécből és a Több menüből is ez nyílik meg.
+Future<void> showLanguageSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (_) => const LanguageSheet(),
+  );
+}
+
+class LanguageSheet extends StatelessWidget {
+  const LanguageSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: kFieldBorder,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Nyelv kiválasztása',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<String>(
+              valueListenable: appLang,
+              builder: (context, current, child) => Column(
+                children: [
+                  for (final language in kLanguages)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _LanguageTile(
+                        language: language,
+                        selected: language.code == current,
+                        onTap: () async {
+                          await setLanguage(language.code);
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'A szakemberek saját szövegei (név, bemutatkozás) azon a nyelven '
+              'látszanak, amelyiken megadták. Az ÁSZF és az adatvédelmi '
+              'tájékoztató magyarul érvényes.',
+              style: TextStyle(fontSize: 13, height: 1.4, color: kMuted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LanguageTile extends StatelessWidget {
+  final AppLanguage language;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _LanguageTile({
+    required this.language,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? const Color(0xFFFFF3E0) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: selected ? Colors.orange : kBorder,
+          width: selected ? 1.5 : 1,
+        ),
+      ),
+      child: InkWell(
+        customBorder: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected ? Colors.orange : const Color(0xFFEFEDF2),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  language.code.toUpperCase(),
+                  style: const TextStyle(
+                    color: kInk,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  language.name,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (selected) const Icon(Icons.check, color: kInk),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Narancs kártya a telefonszámmal és egy zöld Hívás gombbal.
+class _ContactCard extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+
+  const _ContactCard({required this.title, this.subtitle});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF3E0),
+        border: Border.all(color: const Color(0xFFFFCC80)),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+              color: kInk,
+            ),
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              subtitle!,
+              style: const TextStyle(fontSize: 14, color: Color(0xFF5A3A12)),
+            ),
+          ],
+          const SizedBox(height: 6),
+          const SelectableText(
+            kSupportPhoneDisplay,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.3,
+              color: kInk,
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () => dialNumber(context, kSupportPhone),
+            icon: const Icon(Icons.phone, size: 18),
+            label: const Text('Hívás'),
+            style: FilledButton.styleFrom(
+              backgroundColor: kGreen,
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(44),
+              textStyle: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MoreTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String? value;
+  final VoidCallback onTap;
+
+  const _MoreTile({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+    this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1DB),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 20, color: kInk),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      style: const TextStyle(fontSize: 13, color: kMuted),
+                    ),
+                ],
+              ),
+            ),
+            if (value != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Text(
+                  value!,
+                  style: const TextStyle(fontSize: 14, color: kMuted),
+                ),
+              ),
+            const Icon(Icons.chevron_right, color: kMuted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Több" menü: gyakori kérdések, nyelv, jogi szövegek, kapcsolat.
+class MoreScreen extends StatelessWidget {
+  const MoreScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, lang, child) {
+        final languageName = kLanguages
+            .firstWhere((l) => l.code == lang, orElse: () => kLanguages.first)
+            .name;
+        return Scaffold(
+          backgroundColor: kPageBg,
+          appBar: AppBar(
+            backgroundColor: Colors.orange,
+            foregroundColor: kInk,
+            title: const Text(
+              'Több',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Material(
+                color: Colors.white,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: kBorder),
+                ),
+                child: Column(
+                  children: [
+                    _MoreTile(
+                      icon: Icons.help_outline,
+                      title: 'Gyakori kérdések',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const FaqScreen(),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                    _MoreTile(
+                      icon: Icons.language,
+                      title: 'Nyelv',
+                      value: languageName,
+                      onTap: () => showLanguageSheet(context),
+                    ),
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                    _MoreTile(
+                      icon: Icons.description_outlined,
+                      title: 'ÁSZF',
+                      subtitle: 'Általános szerződési feltételek',
+                      onTap: () => openLegalScreen(context),
+                    ),
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                    _MoreTile(
+                      icon: Icons.shield_outlined,
+                      title: 'Adatvédelem',
+                      subtitle: 'Hogyan kezeljük az adataidat',
+                      onTap: () => openLegalScreen(context, tab: 1),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              const _ContactCard(
+                title: 'Kérdésed van?',
+                subtitle: 'Hívj minket, szívesen segítünk.',
+              ),
+              const SizedBox(height: 20),
+              Center(
+                child: Text(
+                  'FixMester · ${tr('Béta verzió')}',
+                  style: const TextStyle(fontSize: 12.5, color: kMuted),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class FaqItem {
+  final String question;
+  final String answer;
+  const FaqItem(this.question, this.answer);
+}
+
+/// A gyakori kérdések és válaszok az adott nyelven. A gombok nevei megegyeznek
+/// az appban látható felirattal.
+List<FaqItem> faqItems(String lang) {
+  switch (lang) {
+    case 'en':
+      return [
+        const FaqItem(
+          'How do I find a professional?',
+          'On the main page, choose the trade and the district, or type a '
+              'name into the search box. Use the Call button to phone the '
+              'professional right away, or the Profile button to see their '
+              'introduction, photos of their work and their reviews.',
+        ),
+        const FaqItem(
+          'Is the app free for customers?',
+          'Yes. You do not need to register or log in to search, call or '
+              'leave a review, and you do not pay anything.',
+        ),
+        const FaqItem(
+          'How can I review a professional?',
+          'Open the professional\'s profile and tap the Rate button. Enter '
+              'your name, choose the stars and write your opinion. You can '
+              'review each professional once.',
+        ),
+        FaqItem(
+          'How do I register as a professional?',
+          'Tap the Sign up button in the bottom menu. Fill in your details '
+              '(name, trade, districts, phone number, email address, '
+              'password), add a profile photo and accept the Terms and '
+              'Conditions. We also send you a confirmation email. The first '
+              '$kTrialDays days are free.',
+        ),
+        const FaqItem(
+          'I forgot my password. What can I do?',
+          'Tap the Log in button in the bottom menu, enter your email '
+              'address and choose Forgot password. We send you an email with '
+              'a link where you can set a new password. Check your spam '
+              'folder too.',
+        ),
+        const FaqItem(
+          'How can I delete my profile?',
+          'Log in, then tap the My profile button in the bottom menu. On your '
+              'profile page, the Delete profile button permanently '
+              'deletes your profile, your photos and your reviews. You must '
+              'enter your password to confirm.',
+        ),
+      ];
+    case 'de':
+      return [
+        const FaqItem(
+          'Wie finde ich eine Fachkraft?',
+          'Wähle auf der Startseite den Beruf und den Bezirk, oder gib einen '
+              'Namen in die Suche ein. Mit der Schaltfläche Anrufen rufst du '
+              'die Fachkraft sofort an. Mit der Schaltfläche Profil siehst du '
+              'die Vorstellung, Fotos der Arbeiten und die Bewertungen.',
+        ),
+        const FaqItem(
+          'Ist die App für Kunden kostenlos?',
+          'Ja. Zum Suchen, Anrufen und Bewerten musst du dich weder '
+              'registrieren noch anmelden, und du zahlst nichts.',
+        ),
+        const FaqItem(
+          'Wie kann ich eine Fachkraft bewerten?',
+          'Öffne das Profil der Fachkraft und tippe auf Bewerten. Gib deinen '
+              'Namen ein, wähle die Sterne und schreibe deine Meinung. Jede '
+              'Fachkraft kannst du einmal bewerten.',
+        ),
+        FaqItem(
+          'Wie registriere ich mich als Fachkraft?',
+          'Tippe im unteren Menü auf Registrieren. Gib deine Daten ein '
+              '(Name, Beruf, Bezirke, Telefonnummer, E-Mail-Adresse, '
+              'Passwort), füge ein Profilbild hinzu und akzeptiere die AGB. '
+              'Wir senden dir auch eine Bestätigungs-E-Mail. Die ersten '
+              '$kTrialDays Tage sind kostenlos.',
+        ),
+        const FaqItem(
+          'Ich habe mein Passwort vergessen. Was tun?',
+          'Tippe im unteren Menü auf Anmelden, gib deine E-Mail-Adresse ein '
+              'und wähle Passwort vergessen. Wir senden dir eine E-Mail mit '
+              'einem Link, über den du ein neues Passwort festlegst. Schau '
+              'auch im Spam-Ordner nach.',
+        ),
+        const FaqItem(
+          'Wie kann ich mein Profil löschen?',
+          'Melde dich an und tippe im unteren Menü auf Mein Profil. Auf deiner '
+              'Profilseite löscht die Schaltfläche Profil löschen dein Profil, '
+              'deine Fotos und deine Bewertungen endgültig. Zur Bestätigung '
+              'musst du dein Passwort eingeben.',
+        ),
+      ];
+    default:
+      return [
+        const FaqItem(
+          'Hogyan találok szakembert?',
+          'A főoldalon válaszd ki a szakmát és a kerületet, vagy írd be a '
+              'nevét a keresőbe. A Hívás gombbal azonnal felhívhatod a '
+              'szakembert, a Profil gombbal pedig megnézheted a '
+              'bemutatkozását, a munkáinak képeit és az értékeléseit.',
+        ),
+        const FaqItem(
+          'Ingyenes az app az ügyfeleknek?',
+          'Igen. A kereséshez, a híváshoz és az értékeléshez nem kell '
+              'regisztrálnod vagy belépned, és nem kell fizetned.',
+        ),
+        const FaqItem(
+          'Hogyan értékelhetek egy szakembert?',
+          'Nyisd meg a szakember profilját, és nyomd meg az Értékelés '
+              'gombot. Add meg a neved, válassz csillagot, és írd meg a '
+              'véleményedet. Egy szakembert egyszer értékelhetsz.',
+        ),
+        FaqItem(
+          'Hogyan regisztrálok szakemberként?',
+          'Az alsó menüben nyomd meg a Regisztráció gombot. Töltsd ki az '
+              'adataidat (név, szakma, kerületek, telefonszám, e-mail cím, '
+              'jelszó), tölts fel profilképet, és fogadd el az ÁSZF-et. '
+              'Küldünk egy megerősítő e-mailt is. Az első $kTrialDays nap '
+              'ingyenes.',
+        ),
+        const FaqItem(
+          'Elfelejtettem a jelszavamat. Mit tegyek?',
+          'Az alsó menüben nyomd meg a Belépés gombot, írd be az e-mail '
+              'címedet, majd válaszd az Elfelejtett jelszó lehetőséget. '
+              'Küldünk egy levelet egy linkkel, amivel új jelszót adhatsz '
+              'meg. Nézd meg a spam mappát is.',
+        ),
+        const FaqItem(
+          'Hogyan törölhetem a profilomat?',
+          'Lépj be, majd az alsó menüben nyomd meg a Profilom gombot. A '
+              'profilod adatlapján a Profil törlése gombbal véglegesen törölheted a '
+              'profilodat, a képeidet és az értékeléseidet. A megerősítéshez '
+              'meg kell adnod a jelszavadat.',
+        ),
+      ];
+  }
+}
+
+class FaqScreen extends StatelessWidget {
+  const FaqScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, lang, child) {
+        final items = faqItems(lang);
+        return Scaffold(
+          backgroundColor: kPageBg,
+          appBar: AppBar(
+            backgroundColor: Colors.orange,
+            foregroundColor: kInk,
+            title: const Text(
+              'Gyakori kérdések',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              for (var i = 0; i < items.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Card(
+                    margin: EdgeInsets.zero,
+                    elevation: 0,
+                    color: Colors.white,
+                    surfaceTintColor: Colors.transparent,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: const BorderSide(color: kBorder),
+                    ),
+                    child: Theme(
+                      data: Theme.of(context)
+                          .copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        initiallyExpanded: i == 0,
+                        tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+                        childrenPadding: const EdgeInsets.fromLTRB(
+                          14,
+                          0,
+                          14,
+                          14,
+                        ),
+                        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                        iconColor: kInk,
+                        collapsedIconColor: kMuted,
+                        title: Text(
+                          items[i].question,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        children: [
+                          Text(
+                            items[i].answer,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              height: 1.4,
+                              color: Color(0xFF3A352D),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              const _ContactCard(title: 'Nem találtad a választ?'),
+            ],
+          ),
+        );
+      },
     );
   }
 }
