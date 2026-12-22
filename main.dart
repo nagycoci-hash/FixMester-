@@ -809,11 +809,22 @@ const Map<String, List<String>> kTranslations = {
   ],
   'Profilmegtekintés': ['Profile views', 'Profilaufrufe'],
   'Híváskattintás': ['Call button taps', 'Klicks auf Anrufen'],
-  'A profilod létrehozása óta gyűjtött számok. A saját megnyitásaid és hívásaid nem számítanak, és azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.':
+  'ebben a hónapban · összesen {total}': [
+    'this month · {total} in total',
+    'diesen Monat · insgesamt {total}',
+  ],
+  'Egy ember naponta egyszer számít egy megtekintésnek és egyszer egy híváskattintásnak. Azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.':
       [
-        'Counted since you created your profile. Your own views and calls are not counted, and we cannot see whether a call was answered. Only you can see this card.',
-        'Gezählt seit der Erstellung deines Profils. Deine eigenen Aufrufe und Anrufe zählen nicht, und wir sehen nicht, ob ein Anruf angenommen wurde. Nur du siehst diese Karte.',
+        'One person counts once per day as a view and once as a call tap. We cannot see whether a call was answered. Only you can see this card.',
+        'Eine Person zählt pro Tag einmal als Aufruf und einmal als Anruf-Klick. Wir sehen nicht, ob ein Anruf angenommen wurde. Nur du siehst diese Karte.',
       ],
+  'Nem sikerült lekérni a számokat.': [
+    'Could not load the numbers.',
+    'Die Zahlen konnten nicht geladen werden.',
+  ],
+  'Újra': ['Retry', 'Erneut'],
+  'Frissítés': ['Refresh', 'Aktualisieren'],
+  'Hirdetés': ['Ad', 'Anzeige'],
 };
 
 // ---------------------------------------------------------------------------
@@ -826,7 +837,11 @@ class Review {
   final int rating; // 1-5
   final String date;
 
+  /// Az értékelés azonosítója (a Firebase-ben az értékelő felhasználó azonosítója).
+  final String id;
+
   const Review({
+    this.id = '',
     required this.authorName,
     required this.comment,
     required this.rating,
@@ -1006,8 +1021,43 @@ abstract class ExpertRepository {
   Future<void> sendPasswordReset(String email);
   Future<void> deleteExpert(String id, {String? deleteCode, String? password});
   Future<Expert> addReview(String expertId, Review review);
+  Future<Expert> deleteReview(String expertId, String reviewId);
   Future<void> trackProfileView(String expertId);
   Future<void> trackCall(String expertId);
+  Future<ExpertStats> fetchStats(String expertId);
+  Future<List<AdBanner>> fetchAds();
+  Future<void> trackAdView(String adId);
+  Future<void> trackAdClick(String adId);
+}
+
+/// Egy hirdetés (reklámkártya), amit a Firebase konzolban veszel fel.
+class AdBanner {
+  final String id;
+  final String imageUrl;
+  final String linkUrl;
+  final String title;
+
+  const AdBanner({
+    required this.id,
+    required this.imageUrl,
+    required this.linkUrl,
+    required this.title,
+  });
+}
+
+/// A szakember saját statisztikája: ebben a hónapban és összesen.
+class ExpertStats {
+  final int viewsMonth;
+  final int viewsTotal;
+  final int callsMonth;
+  final int callsTotal;
+
+  const ExpertStats({
+    required this.viewsMonth,
+    required this.viewsTotal,
+    required this.callsMonth,
+    required this.callsTotal,
+  });
 }
 
 /// Memóriában tárolt megoldás. Az app újraindításakor minden elvész,
@@ -1201,6 +1251,33 @@ class LocalExpertRepository implements ExpertRepository {
   Future<void> trackCall(String expertId) async {
     _find(expertId).callClicks++;
   }
+
+  @override
+  Future<ExpertStats> fetchStats(String expertId) async {
+    final e = _find(expertId);
+    return ExpertStats(
+      viewsMonth: e.profileViews,
+      viewsTotal: e.profileViews,
+      callsMonth: e.callClicks,
+      callsTotal: e.callClicks,
+    );
+  }
+
+  @override
+  Future<Expert> deleteReview(String expertId, String reviewId) async {
+    throw const RepositoryException(
+      'Az értékelés törlése csak az éles változatban érhető el.',
+    );
+  }
+
+  @override
+  Future<List<AdBanner>> fetchAds() async => const [];
+
+  @override
+  Future<void> trackAdView(String adId) async {}
+
+  @override
+  Future<void> trackAdClick(String adId) async {}
 }
 
 /// Éles adatréteg: Firebase Authentication + Cloud Firestore + Cloud Storage.
@@ -1228,22 +1305,46 @@ class FirebaseExpertRepository implements ExpertRepository {
   final FirebaseStorage _storage = FirebaseStorage.instance;
 
   @override
-  final ValueNotifier<String?> loggedInExpertId = ValueNotifier<String?>(null);
+  final _ExpertIdNotifier loggedInExpertId = _ExpertIdNotifier();
+
+  /// Admin az, akinek a belépési azonosítójával van dokumentum az `admins`
+  /// gyűjteményben. A jogot a Firestore szabályai ellenőrzik, az app csak
+  /// ennek megfelelően mutatja az admin felületet.
+  bool _isAdmin = false;
 
   void _onAuthChanged(User? user) {
-    loggedInExpertId.value = (user == null || user.isAnonymous)
-        ? null
-        : user.uid;
+    final signedInExpert = (user == null || user.isAnonymous) ? null : user.uid;
+    if (signedInExpert == null && _isAdmin) {
+      _isAdmin = false;
+      loggedInExpertId.ping();
+    }
+    loggedInExpertId.value = signedInExpert;
+    if (signedInExpert != null) unawaited(_checkAdmin(signedInExpert));
+  }
+
+  Future<void> _checkAdmin(String uid) async {
+    var admin = false;
+    try {
+      admin = (await _db.collection('admins').doc(uid).get()).exists;
+    } catch (_) {
+      admin = false;
+    }
+    if (_auth.currentUser?.uid != uid) return;
+    if (admin != _isAdmin) {
+      _isAdmin = admin;
+      loggedInExpertId.ping();
+    }
   }
 
   @override
-  bool get isAdmin => false;
+  bool get isAdmin => _isAdmin;
 
   @override
   bool get supportsLogin => true;
 
   @override
-  bool canManage(String expertId) => loggedInExpertId.value == expertId;
+  bool canManage(String expertId) =>
+      _isAdmin || loggedInExpertId.value == expertId;
 
   DocumentReference<Map<String, dynamic>> _expertRef(String id) =>
       _db.collection('experts').doc(id);
@@ -1363,6 +1464,7 @@ class FirebaseExpertRepository implements ExpertRepository {
     return snap.docs.map((d) {
       final m = d.data();
       return Review(
+        id: d.id,
         authorName: (m['authorName'] as String?) ?? '',
         comment: (m['comment'] as String?) ?? '',
         rating: (m['rating'] as num?)?.toInt() ?? 0,
@@ -1501,22 +1603,33 @@ class FirebaseExpertRepository implements ExpertRepository {
     String? password,
   }) => _guard(() async {
     final user = _auth.currentUser;
-    if (user == null || user.isAnonymous || user.uid != id) {
+    if (user == null || user.isAnonymous) {
       throw const RepositoryException(
         'Csak a saját profilodat törölheted. Lépj be a fiókoddal!',
       );
     }
-    final email = user.email;
-    if (password == null || password.isEmpty || email == null) {
-      throw const RepositoryException('Add meg a jelszavadat a törléshez.');
+    // Az admin más profilját jelszó nélkül törölheti (a szabályok ellenőrzik).
+    final adminDelete = _isAdmin && user.uid != id;
+    if (!adminDelete) {
+      if (user.uid != id) {
+        throw const RepositoryException(
+          'Csak a saját profilodat törölheted. Lépj be a fiókoddal!',
+        );
+      }
+      final email = user.email;
+      if (password == null || password.isEmpty || email == null) {
+        throw const RepositoryException('Add meg a jelszavadat a törléshez.');
+      }
+      await user.reauthenticateWithCredential(
+        EmailAuthProvider.credential(email: email, password: password),
+      );
     }
-    await user.reauthenticateWithCredential(
-      EmailAuthProvider.credential(email: email, password: password),
-    );
 
     final expertRef = _expertRef(id);
     final reviews = (await expertRef.collection('reviews').get()).docs;
-    const chunk = 400;
+    // Az admin törlésénél a szabályok minden műveletnél lekérik az admin
+    // dokumentumot, és egy csomagban legfeljebb 20 ilyen lekérés lehet.
+    final chunk = adminDelete ? 15 : 400;
 
     // Az első csomagban törlődik a profil is, a szabályok ezt várják az
     // értékelések törléséhez.
@@ -1537,13 +1650,29 @@ class FirebaseExpertRepository implements ExpertRepository {
     }
 
     try {
+      for (final kind in ['views', 'calls']) {
+        final events = (await expertRef.collection(kind).get()).docs;
+        for (var i = 0; i < events.length; i += chunk) {
+          final batch = _db.batch();
+          for (final ev in events.skip(i).take(chunk)) {
+            batch.delete(ev.reference);
+          }
+          await batch.commit();
+        }
+      }
+    } catch (_) {}
+
+    try {
       final files = await _storage.ref('experts/$id').listAll();
       for (final f in files.items) {
         await f.delete();
       }
     } catch (_) {}
 
-    await user.delete();
+    // Más fiókját a kliensből nem lehet törölni: az admin által törölt
+    // szakember belépési fiókját a Firebase konzolban (Authentication) lehet
+    // eltávolítani.
+    if (!adminDelete) await user.delete();
   });
 
   @override
@@ -1592,16 +1721,125 @@ class FirebaseExpertRepository implements ExpertRepository {
   });
 
   @override
-  Future<void> trackProfileView(String expertId) => _guard(() async {
-    await _ensureUser();
+  Future<void> trackProfileView(String expertId) =>
+      _guard(() => _logEvent(expertId, 'views'));
+
+  @override
+  Future<void> trackCall(String expertId) =>
+      _guard(() => _logEvent(expertId, 'calls'));
+
+  /// Egy esemény naplózása. A dokumentum azonosítója a felhasználó azonosítója
+  /// és a (UTC) nap, így egy ember naponta egyszer számít: a második
+  /// próbálkozást a szabályok elutasítják, ez rendben van.
+  Future<void> _logEvent(String expertId, String kind) async {
+    final user = await _ensureUser();
+    final now = DateTime.now().toUtc();
+    final day =
+        '${now.year}${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}';
     await _expertRef(expertId)
-        .update({'profileViews': FieldValue.increment(1)});
+        .collection(kind)
+        .doc('${user.uid}_$day')
+        .set({'at': FieldValue.serverTimestamp()});
+  }
+
+  @override
+  Future<ExpertStats> fetchStats(String expertId) => _guard(() async {
+    await _ensureUser();
+    final ref = _expertRef(expertId);
+    final now = DateTime.now();
+    final monthStart = Timestamp.fromDate(DateTime(now.year, now.month, 1));
+    Future<int> count(Query<Map<String, dynamic>> q) async =>
+        (await q.count().get()).count ?? 0;
+    final views = ref.collection('views');
+    final calls = ref.collection('calls');
+    final r = await Future.wait([
+      count(views),
+      count(views.where('at', isGreaterThanOrEqualTo: monthStart)),
+      count(calls),
+      count(calls.where('at', isGreaterThanOrEqualTo: monthStart)),
+    ]);
+    return ExpertStats(
+      viewsTotal: r[0],
+      viewsMonth: r[1],
+      callsTotal: r[2],
+      callsMonth: r[3],
+    );
+  });
+
+  /// Egy értékelés törlése (csak admin). Az értékelés és a szakember
+  /// értékelés-összege egy tranzakcióban változik.
+  @override
+  Future<Expert> deleteReview(String expertId, String reviewId) =>
+      _guard(() async {
+        if (!_isAdmin) {
+          throw const RepositoryException('Ehhez admin jog kell.');
+        }
+        final expertRef = _expertRef(expertId);
+        final reviewRef = expertRef.collection('reviews').doc(reviewId);
+        final data = await _db.runTransaction<Map<String, dynamic>>((tx) async {
+          final expertSnap = await tx.get(expertRef);
+          final reviewSnap = await tx.get(reviewRef);
+          if (!expertSnap.exists) {
+            throw const RepositoryException('A szakember már nem található.');
+          }
+          final m = expertSnap.data()!;
+          if (!reviewSnap.exists) return m;
+          final rating = (reviewSnap.data()!['rating'] as num?)?.toInt() ?? 0;
+          var sum = ((m['ratingSum'] as num?)?.toInt() ?? 0) - rating;
+          var count = ((m['ratingCount'] as num?)?.toInt() ?? 0) - 1;
+          if (sum < 0) sum = 0;
+          if (count < 0) count = 0;
+          tx.delete(reviewRef);
+          tx.update(expertRef, {'ratingSum': sum, 'ratingCount': count});
+          return {...m, 'ratingSum': sum, 'ratingCount': count};
+        });
+        return _expertFromMap(expertId, data);
+      });
+
+  /// A most érvényes hirdetések (aktív, a kezdet és a vége között).
+  @override
+  Future<List<AdBanner>> fetchAds() => _guard(() async {
+    final snap = await _db.collection('ads').get();
+    final now = DateTime.now();
+    final result = <AdBanner>[];
+    for (final d in snap.docs) {
+      final m = d.data();
+      if (m['active'] != true) continue;
+      final start = m['startAt'];
+      final end = m['endAt'];
+      if (start is Timestamp && start.toDate().isAfter(now)) continue;
+      if (end is Timestamp && end.toDate().isBefore(now)) continue;
+      final image = m['imageUrl'];
+      if (image is! String || image.trim().isEmpty) continue;
+      final link = m['linkUrl'];
+      final title = m['title'];
+      result.add(
+        AdBanner(
+          id: d.id,
+          imageUrl: image.trim(),
+          linkUrl: link is String ? link.trim() : '',
+          title: title is String ? title.trim() : '',
+        ),
+      );
+    }
+    return result;
   });
 
   @override
-  Future<void> trackCall(String expertId) => _guard(() async {
+  Future<void> trackAdView(String adId) => _guard(() async {
     await _ensureUser();
-    await _expertRef(expertId).update({'callClicks': FieldValue.increment(1)});
+    await _db.collection('ads').doc(adId).update({
+      'impressions': FieldValue.increment(1),
+    });
+  });
+
+  @override
+  Future<void> trackAdClick(String adId) => _guard(() async {
+    await _ensureUser();
+    await _db.collection('ads').doc(adId).update({
+      'clicks': FieldValue.increment(1),
+    });
   });
 }
 
@@ -1770,9 +2008,7 @@ Future<void> callExpert(
   ExpertRepository repo,
   Expert expert,
 ) async {
-  if (expert.id != repo.loggedInExpertId.value) {
-    unawaited(repo.trackCall(expert.id).catchError((_) {}));
-  }
+  unawaited(repo.trackCall(expert.id).catchError((_) {}));
   await dialNumber(context, expert.phone);
 }
 
@@ -1983,6 +2219,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   List<Expert> _experts = [];
   bool _loading = true;
   String? _error;
+  AdBanner? _ad;
 
   static const _sheetShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -2071,6 +2308,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
         _loading = false;
         _error = null;
       });
+      _loadAd();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -2082,13 +2320,34 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
     }
   }
 
+  /// A hirdetés nem fontos: ha nem sikerül betölteni, egyszerűen nem látszik.
+  /// Ha több hirdetés fut, véletlenszerűen az egyik jelenik meg, és amíg
+  /// érvényes, ugyanaz marad.
+  Future<void> _loadAd() async {
+    try {
+      final ads = await repo.fetchAds();
+      if (!mounted) return;
+      final current = _ad;
+      final same = current == null
+          ? <AdBanner>[]
+          : ads.where((a) => a.id == current.id).toList();
+      setState(() {
+        if (same.isNotEmpty) {
+          _ad = same.first;
+        } else {
+          _ad = ads.isEmpty ? null : ads[Random().nextInt(ads.length)];
+        }
+      });
+    } catch (_) {}
+  }
+
   List<Expert> get _filtered {
     final q = _query.trim().toLowerCase();
     final now = DateTime.now();
     final myId = repo.loggedInExpertId.value;
     return _experts.where((e) {
       // A lejárt próbaidejű profil rejtett, kivéve a tulajdonosnak.
-      if (e.id != myId && !e.isVisibleAt(now)) return false;
+      if (e.id != myId && !repo.isAdmin && !e.isVisibleAt(now)) return false;
       final matchSearch =
           q.isEmpty ||
           e.name.toLowerCase().contains(q) ||
@@ -2208,9 +2467,7 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
   }
 
   Future<void> _openDetail(Expert expert) async {
-    if (expert.id != repo.loggedInExpertId.value) {
-      unawaited(repo.trackProfileView(expert.id).catchError((_) {}));
-    }
+    unawaited(repo.trackProfileView(expert.id).catchError((_) {}));
     final deleted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -2249,8 +2506,15 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
       _NavItem(Icons.groups_outlined, Icons.groups, 'Szakemberek', () {}),
       if (repo.supportsLogin && !loggedIn)
         _NavItem(Icons.login, Icons.login, 'Belépés', _openLogin),
-      if (repo.supportsLogin && loggedIn)
+      if (repo.supportsLogin && loggedIn && !isAdmin)
         _NavItem(Icons.person_outline, Icons.person, 'Profilom', _openProfile),
+      if (isAdmin)
+        _NavItem(
+          Icons.admin_panel_settings_outlined,
+          Icons.admin_panel_settings,
+          'Admin',
+          _openAdminSheet,
+        ),
       if (!loggedIn)
         _NavItem(
           Icons.person_add_alt_1_outlined,
@@ -2615,10 +2879,15 @@ class _FixMesterHomePageState extends State<FixMesterHomePage> {
           : ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              itemCount: filtered.length + 1,
+              itemCount: filtered.length + 1 + (_ad == null ? 0 : 1),
               itemBuilder: (context, index) {
-                if (index == filtered.length) return _buildFooter();
-                final item = filtered[index];
+                final ad = _ad;
+                if (ad != null && index == 0) {
+                  return AdCard(key: ValueKey(ad.id), ad: ad, repo: repo);
+                }
+                final i = ad == null ? index : index - 1;
+                if (i == filtered.length) return _buildFooter();
+                final item = filtered[i];
                 return ExpertCard(
                   expert: item,
                   isMine: item.id == repo.loggedInExpertId.value,
@@ -2922,6 +3191,8 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
   late Expert _expert = widget.expert;
   List<Review>? _reviews;
   String? _reviewsError;
+  ExpertStats? _stats;
+  String? _statsError;
 
   /// A belépett szakember a saját adatlapját nézi.
   bool get _isOwn => widget.repository.loggedInExpertId.value == _expert.id;
@@ -2930,22 +3201,32 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
   void initState() {
     super.initState();
     _loadReviews();
-    if (_isOwn) _refreshOwnStats();
+    if (_isOwn) _loadStats();
   }
 
-  /// A saját adatlapon friss számok kellenek, nem a lista betöltésekori régiek.
-  Future<void> _refreshOwnStats() async {
+  Future<void> _loadStats() async {
     try {
-      final list = await widget.repository.fetchExperts();
+      final s = await widget.repository.fetchStats(_expert.id);
       if (!mounted) return;
-      final fresh = list.where((x) => x.id == _expert.id);
-      if (fresh.isNotEmpty) setState(() => _expert = fresh.first);
-    } catch (_) {
-      // Ha nem sikerül, a régi számok maradnak.
+      setState(() {
+        _stats = s;
+        _statsError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _statsError = errorText(e));
     }
   }
 
-  Widget _statTile(IconData icon, int value, String label) {
+  void _reloadStats() {
+    setState(() {
+      _stats = null;
+      _statsError = null;
+    });
+    _loadStats();
+  }
+
+  Widget _statTile(IconData icon, String title, int month, int total) {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
@@ -2958,27 +3239,84 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
         children: [
           Row(
             children: [
-              Icon(icon, size: 18, color: kOrangeDeep),
+              Icon(icon, size: 16, color: kOrangeDeep),
               const SizedBox(width: 6),
-              Text(
-                '$value',
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.bold,
-                  color: kInk,
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 13, color: kMuted),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 2),
-          Text(label, style: const TextStyle(fontSize: 13, color: kMuted)),
+          const SizedBox(height: 4),
+          Text(
+            '$month',
+            style: const TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.bold,
+              color: kInk,
+            ),
+          ),
+          Text(
+            trp('ebben a hónapban · összesen {total}', {'total': total}),
+            style: const TextStyle(fontSize: 12, color: kMuted),
+          ),
         ],
       ),
     );
   }
 
   /// Csak a szakember látja a saját adatlapján: mennyien találták meg az appban.
-  Widget _statsCard(Expert e) {
+  Widget _statsCard() {
+    final stats = _stats;
+    final Widget body;
+    if (_statsError != null) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${tr('Nem sikerült lekérni a számokat.')} $_statsError',
+            style: TextStyle(fontSize: 13, color: Colors.red.shade800),
+          ),
+          TextButton(onPressed: _reloadStats, child: const Text('Újra')),
+        ],
+      );
+    } else if (stats == null) {
+      body = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+        ),
+      );
+    } else {
+      body = Row(
+        children: [
+          Expanded(
+            child: _statTile(
+              Icons.visibility_outlined,
+              'Profilmegtekintés',
+              stats.viewsMonth,
+              stats.viewsTotal,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _statTile(
+              Icons.phone,
+              'Híváskattintás',
+              stats.callsMonth,
+              stats.callsTotal,
+            ),
+          ),
+        ],
+      );
+    }
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
@@ -2990,11 +3328,11 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.bar_chart, size: 20, color: kInk),
-              SizedBox(width: 8),
-              Expanded(
+              const Icon(Icons.bar_chart, size: 20, color: kInk),
+              const SizedBox(width: 8),
+              const Expanded(
                 child: Text(
                   'Ennyien találtak meg az appban',
                   style: TextStyle(
@@ -3004,31 +3342,19 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _statTile(
-                  Icons.visibility_outlined,
-                  e.profileViews,
-                  tr('Profilmegtekintés'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _statTile(
-                  Icons.phone,
-                  e.callClicks,
-                  tr('Híváskattintás'),
-                ),
+              IconButton(
+                onPressed: _reloadStats,
+                tooltip: tr('Frissítés'),
+                icon: const Icon(Icons.refresh, size: 20, color: kInk),
+                visualDensity: VisualDensity.compact,
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          body,
           const SizedBox(height: 10),
           const Text(
-            'A profilod létrehozása óta gyűjtött számok. A saját megnyitásaid és hívásaid nem számítanak, és azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.',
+            'Egy ember naponta egyszer számít egy megtekintésnek és egyszer egy híváskattintásnak. Azt nem látjuk, hogy a hívás sikerült-e. Ezt a kártyát csak te látod.',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.35,
@@ -3172,7 +3498,7 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                 ],
               ),
               const SizedBox(height: 20),
-              if (_isOwn) ...[_statsCard(e), const SizedBox(height: 20)],
+              if (_isOwn) ...[_statsCard(), const SizedBox(height: 20)],
               _phoneCard(e),
               const SizedBox(height: 20),
               const Text(
@@ -3351,6 +3677,25 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
     );
   }
 
+  Future<void> _deleteReview(Review rev) async {
+    final ok = await confirmDialog(
+      context,
+      title: 'Értékelés törlése',
+      message:
+          '${rev.authorName} értékelése véglegesen törlődik. Biztos vagy benne?',
+    );
+    if (!ok || !mounted) return;
+    try {
+      final updated = await widget.repository.deleteReview(_expert.id, rev.id);
+      if (!mounted) return;
+      setState(() => _expert = updated);
+      await _loadReviews();
+    } catch (e) {
+      if (!mounted) return;
+      showMessage(context, errorText(e), color: Colors.red.shade700);
+    }
+  }
+
   Widget _reviewCard(Review rev) {
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -3375,9 +3720,25 @@ class _ExpertDetailSheetState extends State<ExpertDetailSheet> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                Text(
-                  rev.date,
-                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      rev.date,
+                      style: const TextStyle(color: Colors.grey, fontSize: 11),
+                    ),
+                    if (widget.repository.isAdmin && rev.id.isNotEmpty)
+                      IconButton(
+                        onPressed: () => _deleteReview(rev),
+                        icon: Icon(
+                          Icons.delete_outline,
+                          size: 18,
+                          color: Colors.red.shade700,
+                        ),
+                        tooltip: 'Értékelés törlése (admin)',
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -5369,4 +5730,119 @@ class FaqScreen extends StatelessWidget {
       },
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// HIRDETÉSI HELY
+// ---------------------------------------------------------------------------
+
+/// Azok a hirdetések, amiknek a megtekintését ebben az app-indításban már
+/// leszámoltuk (egy hirdetést egy indítás alatt egyszer számolunk).
+final Set<String> _adsCounted = {};
+
+/// "Hirdetés" feliratú kártya a lista tetején. Egy dokumentum az `ads`
+/// gyűjteményben: imageUrl, linkUrl, title, active, startAt, endAt.
+class AdCard extends StatefulWidget {
+  final AdBanner ad;
+  final ExpertRepository repo;
+
+  const AdCard({super.key, required this.ad, required this.repo});
+
+  @override
+  State<AdCard> createState() => _AdCardState();
+}
+
+class _AdCardState extends State<AdCard> {
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_adsCounted.add(widget.ad.id)) {
+      unawaited(widget.repo.trackAdView(widget.ad.id).catchError((_) {}));
+    }
+  }
+
+  Future<void> _open() async {
+    final uri = Uri.tryParse(widget.ad.linkUrl);
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) return;
+    unawaited(widget.repo.trackAdClick(widget.ad.id).catchError((_) {}));
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return const SizedBox.shrink();
+    final ad = widget.ad;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: kBorder),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: ad.linkUrl.isEmpty ? null : _open,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(12, 8, 12, 6),
+                  child: Text(
+                    'Hirdetés',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      letterSpacing: 0.3,
+                      color: kMuted,
+                    ),
+                  ),
+                ),
+                AspectRatio(
+                  aspectRatio: 2,
+                  child: Image.network(
+                    ad.imageUrl,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stack) {
+                      // Ha a kép nem tölthető be, nem mutatunk üres hirdetést.
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) setState(() => _failed = true);
+                      });
+                      return const SizedBox.shrink();
+                    },
+                  ),
+                ),
+                if (ad.title.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                    child: Text(
+                      ad.title,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: kInk,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A belépett felhasználó azonosítója. A `ping` akkor is értesíti a figyelőket,
+/// ha az érték nem változott (például amikor kiderül, hogy a belépett fiók admin).
+class _ExpertIdNotifier extends ValueNotifier<String?> {
+  _ExpertIdNotifier() : super(null);
+
+  void ping() => notifyListeners();
 }
